@@ -88,6 +88,11 @@
   const btnToTurn = new WeakMap();
   const portaledBtns = new Set();
   const mediaDeferredTurns = new WeakSet();
+  const expandedCodeBlocks = new WeakSet();
+  const codeAnims = new WeakMap();
+  const CODE_MINIMIZE_MIN_LINES = 5;
+  const CODE_MAX_PATHS = ['M15 3h6v6', 'M9 21H3v-6', 'M21 3l-7 7', 'M3 21l7-7'];
+  const CODE_MIN_PATHS = ['M4 14h6v6', 'M20 10h-6V4', 'M14 10l7-7', 'M3 21l7-7'];
   let last = null; // { els, ids, states, openPastChats, autoCollapse, streamingId }
   let bound = false;
   let resizeBound = false;
@@ -95,6 +100,9 @@
   let stickyRaf = 0;
   let stickyTrackRaf = 0;
   let stickyTrackUntil = 0;
+  let emptyRetryTimer = 0;
+  let emptyRetryAttempt = 0;
+  const EMPTY_RETRY_DELAYS = [400, 1200, 2500];
   const listeners = new Set();
 
   function onStateChange(cb) {
@@ -154,7 +162,7 @@
     action.appendChild(root.document.createTextNode('Open'));
     action.appendChild(svgIcon('M6 9l6 6 6-6', '', 16));
     bar.appendChild(action);
-    el.prepend(bar);
+    el.appendChild(bar);
     return bar;
   }
 
@@ -169,7 +177,7 @@
       pill.appendChild(svgIcon('M6 15l6-6 6 6', 'gopt-recollapse-icon', 22));
       pill.appendChild(span('gopt-recollapse-label', 'Wrap'));
       btn.appendChild(pill);
-      el.prepend(btn);
+      el.appendChild(btn);
     }
     btnMap.set(el, btn);
     btnToTurn.set(btn, el);
@@ -190,7 +198,7 @@
     btn._goptLeft = null;
     btn._goptTop = null;
     if (turnEl && turnEl.isConnected) {
-      if (btn.parentElement !== turnEl) turnEl.prepend(btn);
+      if (btn.parentElement !== turnEl) turnEl.appendChild(btn);
     } else {
       btn.remove();
     }
@@ -272,7 +280,7 @@
         }
       } else {
         if (btn.parentElement !== el) {
-          el.prepend(btn);
+          el.appendChild(btn);
           portaledBtns.delete(btn);
         }
         if (btn._goptMode !== st.mode) {
@@ -310,7 +318,8 @@
   function startStickyTrack(durationMs) {
     if (!last || typeof root.requestAnimationFrame !== 'function') return;
     const now = root.performance ? root.performance.now() : Date.now();
-    const until = now + (durationMs || 280);
+    const dur = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 280;
+    const until = now + dur;
     if (until > stickyTrackUntil) stickyTrackUntil = until;
     if (stickyTrackRaf) return;
     const step = function () {
@@ -358,28 +367,52 @@
     return updated;
   }
 
-  function applyOne(el, id, index, st, isStreaming) {
+  function clearEmptyRetry() {
+    if (emptyRetryTimer && typeof root.clearTimeout === 'function') {
+      root.clearTimeout(emptyRetryTimer);
+    }
+    emptyRetryTimer = 0;
+  }
+
+  function scheduleEmptyRetry() {
+    if (emptyRetryTimer || emptyRetryAttempt >= EMPTY_RETRY_DELAYS.length) return;
+    if (typeof root.setTimeout !== 'function') return;
+    const delay = EMPTY_RETRY_DELAYS[emptyRetryAttempt++];
+    emptyRetryTimer = root.setTimeout(function () {
+      emptyRetryTimer = 0;
+      if (last) applyAll();
+    }, delay);
+  }
+
+  function applyOne(el, id, index, st, isStreaming, isLatest) {
     setAttr(el, 'data-gopt-turn', id);
     setAttr(el, 'data-gopt-index', String(index + 1));
     setClass(el, 'gopt-turn-collapsed', st === 'collapsed');
     setClass(el, 'gopt-turn-manual-open', st === 'manual-open');
     setClass(el, 'gopt-turn-streaming', isStreaming);
+    setClass(el, 'gopt-turn-latest', !!isLatest);
     if (st === 'collapsed') {
       deferMediaInTurn(el);
       const existingBtn = btnMap.get(el);
       if (existingBtn) parkBtnInTurn(existingBtn, el);
       const bar = ensureBar(el);
       const n = index + 1;
-      const uq = Sel().queryFirst(el, Sel().SEL.userQuery) || el;
+      const realUq = Sel().queryFirst(el, Sel().SEL.userQuery);
+      const uq = realUq || el;
       const rawLen = (uq.textContent || '').length;
+      const hasUq = !!realUq;
       const cache = snippetCache.get(bar);
-      if (!cache || cache.n !== n || cache.rawLen !== rawLen) {
+      const emptyLabel = Sel().EMPTY_PROMPT || '(Empty prompt)';
+      if (!cache || cache.n !== n || cache.rawLen !== rawLen || cache.hasUq !== hasUq || cache.isEmpty) {
         const snippet = Sel().getPromptText(el, 140);
-        snippetCache.set(bar, { n: n, rawLen: rawLen, snippet: snippet });
+        const isEmpty = snippet === emptyLabel;
+        snippetCache.set(bar, { n: n, rawLen: rawLen, hasUq: hasUq, isEmpty: isEmpty, snippet: snippet });
         bar.querySelector('.gopt-bar-index').textContent = '#' + n;
         bar.querySelector('.gopt-bar-snippet').textContent = snippet;
         bar.setAttribute('aria-label', 'Open Past Chat #' + n + ': ' + snippet);
+        return isEmpty;
       }
+      return cache.isEmpty;
     } else if (st === 'manual-open') {
       const btn = ensureRecollapse(el, id);
       setAttr(btn, 'aria-label', 'Wrap Past Chat #' + (index + 1));
@@ -387,6 +420,177 @@
       const existingBtn = btnMap.get(el);
       if (existingBtn) parkBtnInTurn(existingBtn, el);
     }
+    return false;
+  }
+
+  function hasAnyEmptyCollapsedBar() {
+    if (!last) return false;
+    for (let i = 0; i < last.els.length; i++) {
+      if (last.states[i] !== 'collapsed') continue;
+      const bar = last.els[i].querySelector && last.els[i].querySelector(':scope > .gopt-collapsed-bar');
+      const cache = bar ? snippetCache.get(bar) : null;
+      if (!cache || cache.isEmpty) return true;
+    }
+    return false;
+  }
+
+  function sameTurnList(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
+  function multiPathSvg(paths, size, strokeWidth) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const sz = String(size || 18);
+    const sw = String(strokeWidth || 2.4);
+    const svg = root.document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', sz);
+    svg.setAttribute('height', sz);
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', sw);
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of paths) {
+      const p = root.document.createElementNS(ns, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  function countCodeLines(cb) {
+    if (!cb || !cb.querySelector) return 0;
+    const codeEl = cb.querySelector('pre code') || cb.querySelector('code') || cb.querySelector('pre');
+    if (!codeEl) return 0;
+    const raw = String(codeEl.textContent || '').replace(/\r?\n$/, '');
+    if (!raw) return 0;
+    return raw.split(/\r?\n/).length;
+  }
+
+  function findCodeBody(cb, header) {
+    if (!cb) return null;
+    let sib = header && header.nextElementSibling ? header.nextElementSibling : null;
+    while (sib) {
+      const owned = sib.hasAttribute && sib.hasAttribute('data-gopt-owned');
+      if (!owned && (!sib.contains || !header || !sib.contains(header))) {
+        if ((sib.tagName && sib.tagName.toUpperCase() === 'PRE') || (sib.querySelector && sib.querySelector('pre'))) {
+          return sib;
+        }
+      }
+      sib = sib.nextElementSibling;
+    }
+    const pre = cb.querySelector ? cb.querySelector('pre') : null;
+    if (pre && pre !== header && (!pre.contains || !header || !pre.contains(header))) return pre;
+    return null;
+  }
+
+  function canAnimateCode() {
+    try {
+      if (root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    } catch (_) { /* ignore */ }
+    const de = root.document && root.document.documentElement;
+    if (de && de.classList && de.classList.contains('gopt-latex-heavy')) return false;
+    return true;
+  }
+
+  function setCodeBlockExpanded(cb, btn, expanded, animate) {
+    if (!cb || !btn) return;
+    const body = (cb.querySelector && cb.querySelector('[data-gopt-code-body="1"]')) || null;
+    const shouldAnimate = !!(animate && body && typeof body.animate === 'function' && body.getBoundingClientRect && canAnimateCode());
+    let fromH = 0;
+    if (shouldAnimate) {
+      const prevAnim = codeAnims.get(body);
+      fromH = body.getBoundingClientRect().height;
+      if (prevAnim) {
+        try { prevAnim.cancel(); } catch (_) { /* ignore */ }
+        codeAnims.delete(body);
+      }
+      if (cb.removeAttribute) cb.removeAttribute('data-gopt-code-animating');
+    }
+    setAttr(cb, 'data-gopt-code-collapsed', expanded ? '0' : '1');
+    setAttr(btn, 'aria-expanded', expanded ? 'true' : 'false');
+    const label = expanded ? 'Minimize code block' : 'Maximize code block';
+    setAttr(btn, 'aria-label', label);
+    setAttr(btn, 'title', label);
+    while (btn.firstChild) btn.removeChild(btn.firstChild);
+    btn.appendChild(multiPathSvg(expanded ? CODE_MIN_PATHS : CODE_MAX_PATHS, 18, 2.4));
+    if (shouldAnimate) {
+      const toH = body.getBoundingClientRect().height;
+      if (fromH > 0 && toH > 0 && Math.abs(toH - fromH) >= 2) {
+        setAttr(cb, 'data-gopt-code-animating', '1');
+        const anim = body.animate(
+          [
+            { height: fromH + 'px', overflow: 'hidden' },
+            { height: toH + 'px', overflow: 'hidden' }
+          ],
+          { duration: expanded ? 220 : 200, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' }
+        );
+        codeAnims.set(body, anim);
+        const finish = function () {
+          if (codeAnims.get(body) === anim) {
+            codeAnims.delete(body);
+            if (cb.removeAttribute) cb.removeAttribute('data-gopt-code-animating');
+          }
+        };
+        anim.onfinish = finish;
+        anim.oncancel = finish;
+      }
+    }
+  }
+
+  function syncCodeBlocks(turnEls) {
+    if (!root.document || !Sel()) return 0;
+    const Svc = Sel();
+    const list = turnEls || [];
+    let touched = 0;
+    for (const el of list) {
+      if (!el || !el.querySelectorAll) continue;
+      if (el.classList && el.classList.contains('gopt-turn-collapsed')) continue;
+      let blocks = [];
+      try { blocks = Array.from(el.querySelectorAll('code-block:not([data-gopt-code-init])')); } catch (_) {
+        try { blocks = Array.from(el.querySelectorAll('code-block')); } catch (__) { blocks = []; }
+      }
+      for (const cb of blocks) {
+        if (!cb || (cb.hasAttribute && cb.hasAttribute('data-gopt-code-init'))) continue;
+        const header = Svc.queryFirst(cb, Svc.SEL.codeBlockHeader);
+        if (!header) continue;
+        if (countCodeLines(cb) <= CODE_MINIMIZE_MIN_LINES) continue;
+        const body = findCodeBody(cb, header);
+        if (!body) continue;
+        setAttr(header, 'data-gopt-code-header', '1');
+        setAttr(body, 'data-gopt-code-body', '1');
+        let btn = (header.querySelector && header.querySelector('.gopt-code-toggle-btn')) ||
+          (cb.querySelector && cb.querySelector('.gopt-code-toggle-btn')) || null;
+        if (!btn) {
+          let actionsHost = Svc.queryFirst(header, Svc.SEL.codeBlockActions);
+          if (!actionsHost && header.querySelector) {
+            const nativeBtn = header.querySelector('button:not([data-gopt-owned])');
+            if (nativeBtn && nativeBtn.parentElement && nativeBtn.parentElement !== header) {
+              actionsHost = nativeBtn.parentElement;
+            }
+          }
+          if (!actionsHost) actionsHost = header;
+          if (actionsHost !== header && actionsHost.setAttribute) {
+            actionsHost.setAttribute('data-gopt-code-actions', '1');
+          } else if (actionsHost === header && header.setAttribute) {
+            header.setAttribute('data-gopt-code-header-inline', '1');
+          }
+          btn = root.document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'gopt-code-toggle-btn';
+          btn.setAttribute('data-gopt-owned', '');
+          actionsHost.appendChild(btn);
+        }
+        setAttr(cb, 'data-gopt-code-init', '1');
+        setCodeBlockExpanded(cb, btn, expandedCodeBlocks.has(cb), false);
+        touched++;
+      }
+    }
+    return touched;
   }
 
   function applyAll() {
@@ -396,15 +600,26 @@
       turnIds: last.ids, openPastChats: last.openPastChats, autoCollapse: last.autoCollapse, streamingId: streamingId
     });
     let hasManual = false;
+    let hasEmpty = false;
+    const lastIdx = last.els.length - 1;
     for (let i = 0; i < last.els.length; i++) {
       const st = last.states[i];
       if (st === 'manual-open') hasManual = true;
-      applyOne(last.els[i], last.ids[i], i, st, streamingId !== null && last.ids[i] === streamingId);
+      if (applyOne(last.els[i], last.ids[i], i, st, streamingId !== null && last.ids[i] === streamingId, i === lastIdx)) {
+        hasEmpty = true;
+      }
+    }
+    if (hasEmpty) {
+      scheduleEmptyRetry();
+    } else {
+      emptyRetryAttempt = 0;
+      clearEmptyRetry();
     }
     if (hasManual) {
       ensureStickyListeners();
       scheduleStickyUpdate();
     }
+    syncCodeBlocks(last.els);
     return last.states;
   }
 
@@ -412,6 +627,25 @@
     bindOnce();
     ensureStickyListeners();
     const els = Array.from(turnEls || []);
+    const ids = els.map(function (el) { return Sel().getTurnId(el, counter); });
+    const si = opts && Number.isInteger(opts.streamingIndex) ? opts.streamingIndex : -1;
+    const openPastChats = settings ? settings.openPastChats : undefined;
+    const autoCollapse = !settings || settings.autoCollapse !== false;
+    const streamingId = si >= 0 && si < ids.length ? ids[si] : null;
+    if (last &&
+        sameTurnList(last.els, els) &&
+        sameTurnList(last.ids, ids) &&
+        last.openPastChats === openPastChats &&
+        last.autoCollapse === autoCollapse &&
+        last.streamingId === streamingId) {
+      const nextStates = state.compute({
+        turnIds: ids, openPastChats: openPastChats, autoCollapse: autoCollapse, streamingId: streamingId
+      });
+      if (sameTurnList(last.states, nextStates) && !hasAnyEmptyCollapsedBar()) {
+        syncCodeBlocks(els);
+        return last.states.slice();
+      }
+    }
     if (last && last.els.length) {
       const nextSet = new Set(els);
       for (const oldEl of last.els) {
@@ -421,15 +655,14 @@
         }
       }
     }
-    const ids = els.map(function (el) { return Sel().getTurnId(el, counter); });
-    const si = opts && Number.isInteger(opts.streamingIndex) ? opts.streamingIndex : -1;
     last = {
       els: els, ids: ids, states: [],
-      openPastChats: settings ? settings.openPastChats : undefined,
-      autoCollapse: !settings || settings.autoCollapse !== false,
-      streamingId: si >= 0 && si < ids.length ? ids[si] : null
+      openPastChats: openPastChats,
+      autoCollapse: autoCollapse,
+      streamingId: streamingId
     };
-    return applyAll().slice();
+    const next = applyAll().slice();
+    return next;
   }
 
   function resolve(target) {
@@ -501,6 +734,8 @@
     }
     portaledBtns.clear();
     last = null;
+    clearEmptyRetry();
+    emptyRetryAttempt = 0;
     if (stickyRaf && typeof root.cancelAnimationFrame === 'function') {
       root.cancelAnimationFrame(stickyRaf);
       stickyRaf = 0;
@@ -519,6 +754,18 @@
   function onClick(ev) {
     const t = ev.target;
     if (!t || !t.closest) return;
+    const codeBtn = t.closest('.gopt-code-toggle-btn');
+    if (codeBtn) {
+      const cb = codeBtn.closest('code-block');
+      if (!cb) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const nextExpanded = !expandedCodeBlocks.has(cb);
+      if (nextExpanded) expandedCodeBlocks.add(cb);
+      else expandedCodeBlocks.delete(cb);
+      setCodeBlockExpanded(cb, codeBtn, nextExpanded, true);
+      return;
+    }
     const btn = t.closest('.gopt-collapsed-bar, .gopt-recollapse-btn');
     if (!btn) return;
     let turn = btn.closest('[data-gopt-turn]');
@@ -552,7 +799,7 @@
   }
 
   return Object.freeze({
-    computeTurnStates, computeRecollapseState, createCollapseState, deferMediaInTurn,
+    computeTurnStates, computeRecollapseState, createCollapseState, deferMediaInTurn, syncCodeBlocks,
     sync, expandTurn, collapseTurn, expandAll, collapseOld, getStats, getStates, reset, onStateChange, startStickyTrack
   });
 });

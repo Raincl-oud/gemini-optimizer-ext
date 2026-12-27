@@ -340,6 +340,17 @@
     deleteConfirmFolderId: null,
     deleteConfirmTimer: 0,
 
+    proxyItem: null,
+    proxyEls: [],
+    proxyConvId: '',
+    proxyTimer: 0,
+    proxyClickTimer: 0,
+    proxyRaf: 0,
+    watchedDeletedConvId: '',
+    watchedDeletedItem: null,
+    watchedDeletedUntil: 0,
+    watchedDeletedConfirmed: false,
+
     sidenavEl: null,
     scrollEl: null,
     mo: null,
@@ -347,6 +358,7 @@
     storageListener: null,
     docKeyListener: null,
     docPointerListener: null,
+    docClickListener: null,
     stampedItems: new Set(),
     lastRenderSig: ''
   };
@@ -507,6 +519,13 @@
   function applyDotColor(dotEl, color) {
     if (!dotEl || !dotEl.style) return;
     dotEl.style.backgroundColor = isCustomColor(color) ? color : '';
+  }
+
+  function applyGuideColor(listEl, color) {
+    if (!listEl || !listEl.style) return;
+    listEl.style.borderLeftColor = isCustomColor(color)
+      ? ('color-mix(in srgb, ' + color + ' 60%, transparent)')
+      : '';
   }
 
   function buildColorSwatchRow(doc, cls, colors, getCurrentColor, onPreset, onCustomInput, onCustomChange) {
@@ -898,6 +917,7 @@
       chatsAcc.setAttribute('aria-hidden', fExpanded ? 'false' : 'true');
       const chatsInner = createEl(doc, 'div', 'gopt-acc-inner');
       const chatsList = createEl(doc, 'div', 'gopt-folder-chats-list');
+      applyGuideColor(chatsList, folder.color);
 
       if (folder.convIds.length === 0) {
         chatsList.appendChild(createEl(doc, 'div', 'gopt-folder-chats-empty', 'Empty folder'));
@@ -916,6 +936,17 @@
             navigateToConv(cid, meta.url, ev);
           });
 
+          const optsBtn = createEl(doc, 'button', 'gopt-folder-chat-menu');
+          optsBtn.type = 'button';
+          optsBtn.setAttribute('aria-label', 'Conversation options for ' + meta.title);
+          optsBtn.setAttribute('aria-haspopup', 'menu');
+          optsBtn.title = 'Chat options (Rename, Pin, Delete)';
+          optsBtn.appendChild(createSvg(doc, 13, null, [[12, 5, 1.6], [12, 12, 1.6], [12, 19, 1.6]]));
+          optsBtn.addEventListener('click', function (ev) {
+            if (ev && ev.stopPropagation) ev.stopPropagation();
+            openNativeConvMenu(cid, meta, optsBtn);
+          });
+
           const rmBtn = createEl(doc, 'button', 'gopt-folder-chat-remove');
           rmBtn.type = 'button';
           rmBtn.setAttribute('aria-label', 'Remove from folder');
@@ -927,6 +958,7 @@
           });
 
           itemRow.appendChild(link);
+          itemRow.appendChild(optsBtn);
           itemRow.appendChild(rmBtn);
           chatsList.appendChild(itemRow);
         }
@@ -1342,10 +1374,168 @@
     }
   }
 
+  function clearMenuProxy() {
+    if (S.proxyRaf && typeof root.cancelAnimationFrame === 'function') {
+      root.cancelAnimationFrame(S.proxyRaf);
+    }
+    S.proxyRaf = 0;
+    root.clearTimeout(S.proxyTimer);
+    S.proxyTimer = 0;
+    root.clearTimeout(S.proxyClickTimer);
+    S.proxyClickTimer = 0;
+    for (const rec of S.proxyEls) {
+      if (!rec || !rec.el) continue;
+      if (rec.el.removeAttribute) rec.el.removeAttribute('data-gopt-menu-proxy');
+      if (rec.el.style) {
+        rec.el.style.left = rec.prevLeft;
+        rec.el.style.top = rec.prevTop;
+      }
+    }
+    S.proxyEls = [];
+    S.proxyItem = null;
+    S.proxyConvId = '';
+  }
+
+  function addProxyTarget(el, leftPx, topPx) {
+    if (!el || S.proxyEls.some(function (r) { return r.el === el; })) return;
+    const prevLeft = el.style ? (el.style.left || '') : '';
+    const prevTop = el.style ? (el.style.top || '') : '';
+    S.proxyEls.push({ el: el, prevLeft: prevLeft, prevTop: prevTop });
+    if (el.style) {
+      el.style.left = leftPx + 'px';
+      el.style.top = topPx + 'px';
+    }
+    if (el.setAttribute) el.setAttribute('data-gopt-menu-proxy', '1');
+  }
+
+  function clearDeleteWatch() {
+    S.watchedDeletedConvId = '';
+    S.watchedDeletedItem = null;
+    S.watchedDeletedUntil = 0;
+    S.watchedDeletedConfirmed = false;
+  }
+
+  function dispatchHoverEvents(el) {
+    if (!el) return;
+    const targets = [el];
+    if (el.closest) {
+      let row = null;
+      try { row = el.closest('.conversation-items-container, [data-test-id="conversation-item"]'); } catch (_) { row = null; }
+      if (row && row !== el) targets.push(row);
+    }
+    for (const target of targets) {
+      if (!target || typeof target.dispatchEvent !== 'function') continue;
+      for (const type of ['pointerenter', 'mouseenter']) {
+        try {
+          const EvCtor = type === 'pointerenter' && typeof root.PointerEvent === 'function'
+            ? root.PointerEvent
+            : root.MouseEvent;
+          if (typeof EvCtor === 'function') target.dispatchEvent(new EvCtor(type, { bubbles: false }));
+        } catch (_) { /* ignore */ }
+      }
+    }
+  }
+
+  function findSiblingMenuHost(itemEl, triggerBtn) {
+    if (!triggerBtn) return null;
+    if (typeof itemEl.contains === 'function' && itemEl.contains(triggerBtn)) return itemEl;
+    const host = triggerBtn.closest && (function () {
+      try { return triggerBtn.closest('.conversation-actions-container'); } catch (_) { return null; }
+    })();
+    if (host) return host;
+    const p = triggerBtn.parentElement;
+    if (p && p !== itemEl.parentElement) return p;
+    return null;
+  }
+
+  function openNativeConvMenu(convId, meta, anchorBtn) {
+    const doc = S.doc;
+    const Svc = Sel();
+    if (!doc || !Svc || !convId) return;
+    const fallbackPicker = function () {
+      openPicker(anchorBtn, {
+        convId: convId,
+        title: (meta && meta.title) || 'Untitled chat',
+        url: (meta && meta.url) || ('https://gemini.google.com/app/' + convId)
+      });
+    };
+
+    const items = Svc.findSidenavConvItems(doc);
+    let item = null;
+    for (const it of items) {
+      if (Svc.extractConvIdFromItem(it) === convId) { item = it; break; }
+    }
+    if (!item) {
+      fallbackPicker();
+      return;
+    }
+
+    clearMenuProxy();
+    closeMenu();
+    closePicker();
+
+    const ar = anchorBtn && anchorBtn.getBoundingClientRect ? anchorBtn.getBoundingClientRect() : { right: 240, top: 80 };
+    const vw = root.innerWidth || 1200;
+    const vh = root.innerHeight || 800;
+    const proxyLeft = Math.max(8, Math.min(vw - 248, Math.round(ar.right - 232)));
+    const proxyTop = Math.max(8, Math.min(vh - 44, Math.round(ar.top - 6)));
+
+    S.proxyItem = item;
+    S.proxyConvId = convId;
+    addProxyTarget(item, proxyLeft, proxyTop);
+    dispatchHoverEvents(item);
+
+    const activateTrigger = function (triggerBtn) {
+      const siblingHost = findSiblingMenuHost(item, triggerBtn);
+      if (siblingHost && siblingHost !== item) {
+        addProxyTarget(siblingHost, proxyLeft, proxyTop);
+      }
+      if (typeof triggerBtn.click === 'function') triggerBtn.click();
+      S.watchedDeletedConvId = convId;
+      S.watchedDeletedItem = item;
+      S.watchedDeletedConfirmed = false;
+      S.watchedDeletedUntil = Date.now() + 20000;
+      root.clearTimeout(S.proxyTimer);
+      S.proxyTimer = root.setTimeout(clearMenuProxy, 8000);
+    };
+
+    const firstBtn = Svc.findConvMenuButton ? Svc.findConvMenuButton(item) : null;
+    if (firstBtn) {
+      activateTrigger(firstBtn);
+      return;
+    }
+
+    let attempts = 0;
+    const tryFind = function () {
+      S.proxyRaf = 0;
+      if (S.proxyConvId !== convId) return;
+      const btn = Svc.findConvMenuButton ? Svc.findConvMenuButton(item) : null;
+      if (btn) {
+        activateTrigger(btn);
+        return;
+      }
+      attempts++;
+      if (attempts < 2 && typeof root.requestAnimationFrame === 'function') {
+        S.proxyRaf = root.requestAnimationFrame(tryFind);
+      } else {
+        clearMenuProxy();
+        fallbackPicker();
+      }
+    };
+    if (typeof root.requestAnimationFrame === 'function') {
+      S.proxyRaf = root.requestAnimationFrame(tryFind);
+    } else {
+      clearMenuProxy();
+      fallbackPicker();
+    }
+  }
+
   function onSidenavScroll() {
     hideHoverBtnNow();
     if (S.pickerOpen) closePicker();
     if (S.menuOpen) closeMenu();
+    if (S.proxyItem) clearMenuProxy();
+    if (S.watchedDeletedConvId && !S.watchedDeletedConfirmed) clearDeleteWatch();
   }
 
   function bindSidenavListeners() {
@@ -1384,7 +1574,7 @@
     const observeTarget = S.sidenavEl || doc.body || doc.documentElement;
     if (observeTarget && !S.mo && typeof root.MutationObserver === 'function') {
       S.mo = new root.MutationObserver(onSidenavMutations);
-      S.mo.observe(observeTarget, { childList: true, subtree: true });
+      S.mo.observe(observeTarget, { childList: true, subtree: true, characterData: true });
     }
   }
 
@@ -1399,6 +1589,10 @@
   function onSidenavMutations(records) {
     let external = false;
     for (const r of records) {
+      if (r.type === 'characterData' && !isOwnedNode(r.target)) {
+        external = true;
+        break;
+      }
       for (const n of r.addedNodes || []) {
         if (!isOwnedNode(n)) { external = true; break; }
       }
@@ -1455,6 +1649,23 @@
     const items = Svc.findSidenavConvItems(S.doc);
     syncConvStamps(items);
 
+    if (S.watchedDeletedConvId) {
+      const now = Date.now();
+      if (now > S.watchedDeletedUntil) {
+        clearDeleteWatch();
+      } else if (S.watchedDeletedConfirmed && S.watchedDeletedItem && !isAttached(S.watchedDeletedItem)) {
+        const deletedCid = S.watchedDeletedConvId;
+        const stillPresent = items.some(function (it) { return Svc.extractConvIdFromItem(it) === deletedCid; });
+        if (!stillPresent) {
+          clearDeleteWatch();
+          if (findFolderForConv(S.store, deletedCid)) {
+            commitStore(removeConvFromFolders(S.store, deletedCid));
+            return;
+          }
+        }
+      }
+    }
+
     const titleMap = {};
     if (S.enabled) {
       for (const item of items) {
@@ -1468,8 +1679,14 @@
     }
 
     if (S.enabled && Object.keys(titleMap).length > 0) {
+      const prevTitle = S.watchedDeletedConvId && S.store.convs[S.watchedDeletedConvId]
+        ? S.store.convs[S.watchedDeletedConvId].title : '';
       const synced = syncConvTitles(S.store, titleMap);
       if (synced.changed) {
+        if (S.watchedDeletedConvId && synced.store.convs[S.watchedDeletedConvId] &&
+            synced.store.convs[S.watchedDeletedConvId].title !== prevTitle) {
+          clearDeleteWatch();
+        }
         S.store = synced.store;
         schedulePersist();
         if (!S.renamingFolderId && !S.composerOpen) {
@@ -1494,12 +1711,47 @@
           const inMenu = t && t.closest && t.closest('.gopt-folder-menu, .gopt-folder-menu-btn');
           if (!inMenu) closeMenu();
         }
+        if (S.proxyItem) {
+          const inOverlay = t && t.closest && t.closest('.cdk-overlay-container');
+          if (!inOverlay) {
+            root.clearTimeout(S.proxyClickTimer);
+            S.proxyClickTimer = root.setTimeout(function () {
+              S.proxyClickTimer = 0;
+              clearMenuProxy();
+            }, 150);
+          }
+        }
       };
       doc.addEventListener('pointerdown', S.docPointerListener, { passive: true });
+    }
+    if (!S.docClickListener) {
+      S.docClickListener = function (ev) {
+        const t = ev && ev.target;
+        const inOverlay = t && t.closest && t.closest('.cdk-overlay-container');
+        if (!inOverlay) return;
+        const actEl = t && t.closest ? t.closest('button, [role="menuitem"]') : null;
+        if (actEl && S.watchedDeletedConvId) {
+          const label = ((actEl.getAttribute && (actEl.getAttribute('data-test-id') || '')) || '') + ' ' +
+            ((actEl.getAttribute && (actEl.getAttribute('aria-label') || '')) || '') + ' ' + (actEl.textContent || '');
+          if (/\b(delete|hapus|remove)\b/i.test(label)) {
+            S.watchedDeletedConfirmed = true;
+            S.watchedDeletedUntil = Date.now() + 20000;
+          }
+        }
+        if (S.proxyItem) {
+          root.clearTimeout(S.proxyClickTimer);
+          S.proxyClickTimer = root.setTimeout(function () {
+            S.proxyClickTimer = 0;
+            clearMenuProxy();
+          }, 200);
+        }
+      };
+      doc.addEventListener('click', S.docClickListener, true);
     }
     if (!S.docKeyListener) {
       S.docKeyListener = function (ev) {
         if (!ev || ev.key !== 'Escape') return;
+        if (S.proxyItem) { clearMenuProxy(); }
         if (S.pickerOpen) { closePicker(); return; }
         if (S.menuOpen) { closeMenu(); return; }
         if (S.composerOpen) {
@@ -1584,6 +1836,7 @@
     if (S.enabled === next && S.mounted) return;
     S.enabled = next;
     if (!S.enabled) {
+      clearMenuProxy();
       closePicker();
       closeMenu();
       hideHoverBtnNow();
@@ -1603,6 +1856,7 @@
   function updateRoute(url) {
     S.currentUrl = typeof url === 'string' ? url : (root.location ? root.location.href : '');
     S.renamingFolderId = null;
+    clearMenuProxy();
     closePicker();
     closeMenu();
     hideHoverBtnNow();
@@ -1613,6 +1867,8 @@
   function destroy() {
     S.mounted = false;
     flushPersist();
+    clearMenuProxy();
+    clearDeleteWatch();
     clearDeleteConfirm();
     clearHoverHideTimer();
     root.clearTimeout(S.moTimer); S.moTimer = 0;
@@ -1630,9 +1886,11 @@
 
     if (S.doc && S.doc.removeEventListener) {
       if (S.docPointerListener) S.doc.removeEventListener('pointerdown', S.docPointerListener);
+      if (S.docClickListener) S.doc.removeEventListener('click', S.docClickListener, true);
       if (S.docKeyListener) S.doc.removeEventListener('keydown', S.docKeyListener);
     }
     S.docPointerListener = null;
+    S.docClickListener = null;
     S.docKeyListener = null;
 
     const api = root.chrome && root.chrome.storage;

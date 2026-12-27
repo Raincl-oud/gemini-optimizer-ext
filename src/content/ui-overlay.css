@@ -254,7 +254,7 @@ html.gopt-active .gopt-recollapse-btn.is-sticky-mid {
 .gopt-rail {
   position: fixed;
   z-index: 30;
-  width: 28px;
+  width: 40px;
   display: none;
   pointer-events: none;
 }
@@ -273,8 +273,8 @@ html.gopt-active .gopt-rail.has-turns { display: block; }
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  width: 28px;
-  height: 10px;
+  width: 40px;
+  height: 15px;
   padding: 0 0 0 2px;
   margin: 0;
   border: 0;
@@ -282,8 +282,8 @@ html.gopt-active .gopt-rail.has-turns { display: block; }
   cursor: pointer;
 }
 .gopt-strip-bar {
-  width: 14px;
-  height: 3px;
+  width: 21px;
+  height: 6px;
   border-radius: 999px;
   background: var(--gopt-strip);
   opacity: 0.55;
@@ -294,7 +294,9 @@ html.gopt-active .gopt-rail.has-turns { display: block; }
 }
 /* Promote to a compositor layer only while the rail is being interacted with (not 100+ idle layers). */
 .gopt-rail:hover .gopt-strip-bar { will-change: transform; }
-.gopt-strip.is-active .gopt-strip-bar { background: var(--gopt-accent); }
+.gopt-strip.is-hovered .gopt-strip-bar { background: var(--gopt-fg); }
+.gopt-strip.is-active .gopt-strip-bar,
+.gopt-strip.is-active.is-hovered .gopt-strip-bar { background: var(--gopt-accent); }
 .gopt-strip:focus-visible {
   outline: 2px solid var(--gopt-focus);
   outline-offset: 1px;
@@ -430,10 +432,10 @@ html.gopt-active.gopt-token-bar-active :is(
   display: none;
   align-items: center;
   justify-content: flex-start;
-  gap: 7px;
+  gap: 8px;
   box-sizing: border-box;
   height: 22px;
-  padding: 0 2px;
+  padding: 0 4px;
   border-radius: 999px;
   font-family: "Google Sans Text", "Google Sans", Roboto, system-ui, sans-serif;
   font-size: 11.5px;
@@ -455,16 +457,29 @@ html.gopt-active .gopt-token-bar.is-visible { opacity: 1; pointer-events: auto; 
 .gopt-token-bar.is-syncing .gopt-tk-meter { opacity: 0.55; }
 .gopt-token-bar:focus-visible { outline: 2px solid var(--gopt-focus); outline-offset: 1px; }
 
+.gopt-tk-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gopt-tk-item-ctx { flex: 1.25 1 auto; }
 .gopt-tk-meter {
-  flex: 1 1 64px;
-  min-width: 48px;
+  flex: 1 1 40px;
+  min-width: 24px;
   position: relative;
-  height: 10px;
-  margin-left: 4px;
+  height: 7px;
   border-radius: 999px;
   overflow: hidden;
   background: color-mix(in srgb, var(--gopt-fg) 14%, transparent);
 }
+.gopt-tk-meter[data-state="pending"] { opacity: 0.45; }
+.gopt-token-bar.is-compact { gap: 5px; font-size: 11px; }
+.gopt-token-bar.is-compact .gopt-tk-item { gap: 4px; }
+.gopt-token-bar.is-compact .gopt-tk-meter { flex: 1 1 24px; min-width: 16px; height: 6px; }
+.gopt-token-bar.is-tight .gopt-tk-sep { display: none; }
+.gopt-token-bar.is-tight .gopt-tk-meter { min-width: 12px; }
 .gopt-tk-fill {
   display: block;
   width: 100%;
@@ -581,10 +596,12 @@ html.gopt-active .gopt-token-bar.is-visible { opacity: 1; pointer-events: auto; 
     color: var(--gopt-crit);
   }
   .gopt-folder-row:hover .gopt-folder-menu-btn,
+  .gopt-folder-chat-item:hover .gopt-folder-chat-menu,
   .gopt-folder-chat-item:hover .gopt-folder-chat-remove {
     opacity: 1;
   }
-  .gopt-folder-menu-btn:hover {
+  .gopt-folder-menu-btn:hover,
+  .gopt-folder-chat-menu:hover {
     color: var(--gopt-fg);
     background: color-mix(in srgb, var(--gopt-fg) 10%, transparent);
     transform: scale(1.06);
@@ -604,6 +621,10 @@ html.gopt-active .gopt-token-bar.is-visible { opacity: 1; pointer-events: auto; 
   }
   .gopt-btn-primary:hover {
     filter: brightness(1.06);
+  }
+  .gopt-code-toggle-btn:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--gopt-fg) 10%, transparent);
   }
 }
 
@@ -649,7 +670,9 @@ html.gopt-active .gopt-token-bar.is-visible { opacity: 1; pointer-events: auto; 
   .gopt-folder-main > svg,
   .gopt-conv-folder-btn,
   .gopt-folder-menu-btn,
+  .gopt-folder-chat-menu,
   .gopt-folder-chat-remove,
+  .gopt-code-toggle-btn,
   .gopt-menu-item svg,
   .gopt-color-dot {
     transition: none;
@@ -659,6 +682,8 @@ html.gopt-active .gopt-token-bar.is-visible { opacity: 1; pointer-events: auto; 
   }
   .gopt-menu-item:active,
   .gopt-folder-menu-btn:active,
+  .gopt-folder-chat-menu:active,
+  .gopt-code-toggle-btn:active,
   .gopt-color-dot:active {
     transform: none;
   }
@@ -704,11 +729,74 @@ html.gopt-font-serif :is(model-response .markdown, model-response .markdown :is(
 html.gopt-font-mono :is(model-response .markdown, model-response .markdown :is(p, li, h1, h2, h3, h4, blockquote, strong, em), user-query, user-query .query-text-line, .gopt-collapsed-bar):not(:is(pre, code, code-block, table, .katex, .katex-display, .math-inline, .math-block) *) {
   font-family: "JetBrains Mono", "Fira Code", Consolas, monospace !important;
 }
-:is(html.gopt-font-sans, html.gopt-font-serif, html.gopt-font-mono) :is(model-response, user-query) :is(table, table *) {
+:is(html.gopt-font-sans, html.gopt-font-serif, html.gopt-font-mono) :is(model-response, user-query) :is(table, table *):not(mat-icon):not(.mat-icon):not([fonticon]):not(.google-symbols):not(.material-icons):not([class*="material-symbols"]):not([class*="google-symbols"]):not(mat-icon *) {
   font-family: "Google Sans Text", "Google Sans", Roboto, system-ui, sans-serif !important;
 }
-:is(html.gopt-font-sans, html.gopt-font-serif, html.gopt-font-mono) :is(model-response, user-query) :is(pre, code, code-block, pre *, code *, code-block *) {
+:is(html.gopt-font-sans, html.gopt-font-serif, html.gopt-font-mono) :is(model-response, user-query) :is(pre, code, code-block, pre *, code *, code-block *):not(mat-icon):not(.mat-icon):not([fonticon]):not(.google-symbols):not(.material-icons):not([class*="material-symbols"]):not([class*="google-symbols"]):not(mat-icon *):not(.code-block-decoration button):not(.code-block-decoration button *):not([data-gopt-owned]):not([data-gopt-owned] *) {
   font-family: "JetBrains Mono", "Fira Code", Consolas, ui-monospace, monospace !important;
+}
+
+/* ---------- auto-minimized code blocks (>5 lines, gradual fade lines 6..8, WAAPI smooth height) ---------- */
+html.gopt-active code-block [data-gopt-code-body="1"] {
+  box-sizing: border-box !important;
+}
+html.gopt-active code-block[data-gopt-code-collapsed="1"]:not([data-gopt-code-animating="1"]) [data-gopt-code-body="1"] {
+  overflow: hidden !important;
+}
+html.gopt-active code-block[data-gopt-code-collapsed="1"]:not([data-gopt-code-animating="1"]) pre {
+  box-sizing: border-box !important;
+  max-height: calc(12.4em + 18px) !important;
+  max-height: calc(8lh + 18px) !important;
+  overflow: hidden !important;
+  padding-bottom: 0 !important;
+}
+html.gopt-active code-block[data-gopt-code-collapsed="1"] pre {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(5.2lh + 14px), rgb(0 0 0 / 0.48) calc(6.6lh + 16px), transparent calc(8lh + 18px)) !important;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(5.2lh + 14px), rgb(0 0 0 / 0.48) calc(6.6lh + 16px), transparent calc(8lh + 18px)) !important;
+}
+html.gopt-active code-block[data-gopt-code-animating="1"] pre {
+  max-height: none !important;
+  overflow: hidden !important;
+}
+html.gopt-active :is(
+  [data-gopt-code-actions="1"],
+  .code-block-decoration :is(.buttons, .code-block-actions, .actions, .header-actions)
+) {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  flex: none !important;
+}
+html.gopt-active [data-gopt-code-header-inline="1"] > :first-child {
+  margin-right: auto !important;
+}
+.gopt-code-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  vertical-align: middle;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 1;
+  transition-property: background-color, opacity, transform;
+  transition-duration: var(--gopt-dur-fast);
+  transition-timing-function: var(--gopt-ease-out);
+}
+.gopt-code-toggle-btn:active {
+  transform: scale(0.94);
+}
+.gopt-code-toggle-btn:focus-visible {
+  outline: 2px solid var(--gopt-focus);
+  outline-offset: 1px;
 }
 html.gopt-text-size :is(model-response .markdown, model-response .markdown :is(p, li, blockquote), user-query, .query-text, .query-text-line, .gopt-collapsed-bar):not(:is(pre, code, code-block, table, .katex, .katex-display, .math-inline, .math-block) *) {
   font-size: var(--gopt-font-size) !important;
@@ -751,6 +839,24 @@ html.gopt-dark [data-color="violet"] { --gopt-f-dot: #c4b5fd; }
 
 html.gopt-folders-active :is(gem-nav-list-item, [data-test-id="conversation"])[data-gopt-in-folder="1"] {
   display: none !important;
+}
+html.gopt-folders-active [data-gopt-menu-proxy="1"],
+html.gopt-folders-active :is(gem-nav-list-item, [data-test-id="conversation"])[data-gopt-in-folder="1"][data-gopt-menu-proxy="1"] {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  position: fixed !important;
+  width: 240px !important;
+  height: 36px !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: visible !important;
+  z-index: -1 !important;
+}
+html.gopt-folders-active [data-gopt-menu-proxy="1"] :is(button[aria-haspopup="menu"], button[data-test-id="actions-menu-button"], .conversation-actions-container) {
+  display: inline-flex !important;
+  visibility: visible !important;
+  opacity: 0 !important;
 }
 
 .gopt-folders-section {
@@ -856,6 +962,7 @@ html.gopt-folders-active :is(gem-nav-list-item, [data-test-id="conversation"])[d
 .gopt-folder-main:focus-visible,
 .gopt-folder-menu-btn:focus-visible,
 .gopt-folder-chat-link:focus-visible,
+.gopt-folder-chat-menu:focus-visible,
 .gopt-folder-chat-remove:focus-visible,
 .gopt-conv-folder-btn:focus-visible,
 .gopt-picker-item:focus-visible,
@@ -1067,6 +1174,7 @@ html.gopt-dark .gopt-btn-primary {
   white-space: nowrap;
 }
 .gopt-folder-menu-btn,
+.gopt-folder-chat-menu,
 .gopt-folder-chat-remove {
   display: inline-flex;
   align-items: center;
@@ -1085,16 +1193,19 @@ html.gopt-dark .gopt-btn-primary {
   transition-duration: 140ms;
   transition-timing-function: var(--gopt-ease-out);
 }
-.gopt-folder-menu-btn:active {
+.gopt-folder-menu-btn:active,
+.gopt-folder-chat-menu:active {
   transform: scale(0.94);
 }
 .gopt-folder-row:focus-within .gopt-folder-menu-btn,
 .gopt-folder-menu-btn[aria-expanded="true"],
+.gopt-folder-chat-item:focus-within .gopt-folder-chat-menu,
 .gopt-folder-chat-item:focus-within .gopt-folder-chat-remove {
   opacity: 1;
 }
 @media (hover: none) {
   .gopt-folder-menu-btn,
+  .gopt-folder-chat-menu,
   .gopt-folder-chat-remove {
     opacity: 0.72;
   }
@@ -1106,7 +1217,7 @@ html.gopt-dark .gopt-btn-primary {
   gap: 2px;
   margin: 2px 0 4px 16px;
   padding: 2px 0 4px 10px;
-  border-left: 1px solid color-mix(in srgb, var(--gopt-border) 55%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--gopt-f-dot, var(--gopt-border)) 60%, transparent);
 }
 .gopt-folder-chat-item {
   display: flex;

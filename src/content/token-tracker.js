@@ -551,6 +551,9 @@
       ? 'Synced from gemini.google.com/usage \u00b7 ' + formatSyncAge(Math.max(0, now - norm.syncedAt))
       : 'Syncing official usage from gemini.google.com/usage...';
 
+    const window5hClamped = window5hPct === null ? 0 : Math.min(1, Math.max(0, window5hPct / 100));
+    const weeklyClamped = weeklyPct === null ? 0 : Math.min(1, Math.max(0, weeklyPct / 100));
+
     return {
       plan: spec,
       inputTokens: inputTokens,
@@ -564,6 +567,7 @@
       ctxText: ctxText,
       syncedAt: norm.syncedAt,
       window5hPct: window5hPct,
+      window5hClamped: window5hClamped,
       window5hResetAt: window5hResetAt,
       window5hResetProvisional: norm.window5hResetProvisional,
       window5hLevel: level5h,
@@ -571,6 +575,7 @@
       dailyLevel: level5h,
       dailyText: window5hText,
       weeklyPct: weeklyPct,
+      weeklyClamped: weeklyClamped,
       weeklyResetAt: weeklyResetAt,
       weeklyResetProvisional: norm.weeklyResetProvisional,
       weeklyLevel: levelWeek,
@@ -589,10 +594,20 @@
     mounted: false,
     isAutoSyncTab: false,
     bar: null,
-    fill: null,
+    ctxMeter: null,
+    ctxFill: null,
+    dayMeter: null,
+    dayFill: null,
+    weekMeter: null,
+    weekFill: null,
     ctxEl: null,
     dayEl: null,
     weekEl: null,
+    lastCtxTransform: '',
+    lastDayTransform: '',
+    lastWeekTransform: '',
+    lastSignalScanAt: 0,
+    cachedSignals: null,
     tip: null,
     tipBadge: null,
     tipIn: null,
@@ -628,7 +643,6 @@
     saveTimer: 0,
     dirtyStore: false,
     lastBarPos: '',
-    lastFillTransform: '',
     turnCache: new WeakMap(),
     store: normalizeUsageStore(null, Date.now()),
     storeLoaded: false,
@@ -993,6 +1007,18 @@
     return { row: row, val: val };
   }
 
+  function makeMetric(itemCls, textCls, meterCls, initText) {
+    const item = el('span', 'gopt-tk-item ' + itemCls);
+    const text = el('span', textCls, initText);
+    const meter = el('span', 'gopt-tk-meter ' + meterCls);
+    meter.setAttribute('aria-hidden', 'true');
+    const fill = el('span', 'gopt-tk-fill');
+    meter.appendChild(fill);
+    item.appendChild(text);
+    item.appendChild(meter);
+    return { item: item, text: text, meter: meter, fill: fill };
+  }
+
   function ensureDom() {
     if (!S.doc || !S.doc.body || S.bar) return;
 
@@ -1003,25 +1029,19 @@
     bar.setAttribute('aria-label', 'Token and usage tracker. Activate to sync official usage');
     bar.setAttribute('aria-describedby', 'gopt-token-tooltip');
 
-    const meter = el('span', 'gopt-tk-meter');
-    meter.setAttribute('aria-hidden', 'true');
-    const fill = el('span', 'gopt-tk-fill');
-    meter.appendChild(fill);
-
-    const ctxEl = el('span', 'gopt-tk-ctx', '~0 / 32k (0.0%)');
+    const mCtx = makeMetric('gopt-tk-item-ctx', 'gopt-tk-ctx', 'gopt-tk-meter-ctx', '~0 / 32k (0.0%)');
     const sep1 = el('span', 'gopt-tk-sep', '\u00b7');
     sep1.setAttribute('aria-hidden', 'true');
-    const dayEl = el('span', 'gopt-tk-day', '5h ...');
+    const mDay = makeMetric('gopt-tk-item-day', 'gopt-tk-day', 'gopt-tk-meter-day', '5h ...');
     const sep2 = el('span', 'gopt-tk-sep', '\u00b7');
     sep2.setAttribute('aria-hidden', 'true');
-    const weekEl = el('span', 'gopt-tk-week', 'Week ...');
+    const mWeek = makeMetric('gopt-tk-item-week', 'gopt-tk-week', 'gopt-tk-meter-week', 'Week ...');
 
-    bar.appendChild(ctxEl);
+    bar.appendChild(mCtx.item);
     bar.appendChild(sep1);
-    bar.appendChild(dayEl);
+    bar.appendChild(mDay.item);
     bar.appendChild(sep2);
-    bar.appendChild(weekEl);
-    bar.appendChild(meter);
+    bar.appendChild(mWeek.item);
 
     const tip = el('div', 'gopt-tooltip gopt-token-tooltip');
     tip.id = 'gopt-token-tooltip';
@@ -1086,10 +1106,15 @@
     S.doc.body.appendChild(tip);
 
     S.bar = bar;
-    S.fill = fill;
-    S.ctxEl = ctxEl;
-    S.dayEl = dayEl;
-    S.weekEl = weekEl;
+    S.ctxMeter = mCtx.meter;
+    S.ctxFill = mCtx.fill;
+    S.dayMeter = mDay.meter;
+    S.dayFill = mDay.fill;
+    S.weekMeter = mWeek.meter;
+    S.weekFill = mWeek.fill;
+    S.ctxEl = mCtx.text;
+    S.dayEl = mDay.text;
+    S.weekEl = mWeek.text;
     S.tip = tip;
     S.tipBadge = tipBadge;
     S.tipIn = rIn.val;
@@ -1345,6 +1370,10 @@
     const left = Math.round(Math.max(8, Math.min(vw - 168, rawLeft)));
     const width = Math.round(Math.max(160, Math.min(vw - left - 8, rawW)));
     const barH = 22;
+    if (S.bar.classList) {
+      S.bar.classList.toggle('is-compact', width < 540);
+      S.bar.classList.toggle('is-tight', width < 380);
+    }
 
     let bottomPx = 4;
     if (dr && dr.height > 0 && dr.bottom <= vh + 2 && (!cr || cr.bottom === 0 || dr.top >= cr.bottom - 6)) {
@@ -1397,15 +1426,23 @@
     }
   }
 
+  function applyMeter(meterEl, fillEl, lastKey, ratio, level, pending) {
+    if (!meterEl || !fillEl) return;
+    const tStr = 'scaleX(' + ratio.toFixed(4) + ')';
+    if (tStr !== S[lastKey]) {
+      S[lastKey] = tStr;
+      fillEl.style.transform = tStr;
+    }
+    fillEl.setAttribute('data-level', level);
+    meterEl.setAttribute('data-state', pending ? 'pending' : 'ready');
+  }
+
   function renderSnapshot(snap) {
     ensureDom();
     if (!S.bar) return;
-    const tStr = 'scaleX(' + snap.ctxClamped.toFixed(4) + ')';
-    if (tStr !== S.lastFillTransform) {
-      S.lastFillTransform = tStr;
-      S.fill.style.transform = tStr;
-    }
-    S.fill.setAttribute('data-level', snap.ctxLevel);
+    applyMeter(S.ctxMeter, S.ctxFill, 'lastCtxTransform', snap.ctxClamped, snap.ctxLevel, false);
+    applyMeter(S.dayMeter, S.dayFill, 'lastDayTransform', snap.window5hClamped, snap.window5hLevel, snap.window5hPct === null);
+    applyMeter(S.weekMeter, S.weekFill, 'lastWeekTransform', snap.weeklyClamped, snap.weeklyLevel, snap.weeklyPct === null);
     S.ctxEl.setAttribute('data-level', snap.ctxLevel);
     S.dayEl.setAttribute('data-level', snap.window5hLevel);
     S.weekEl.setAttribute('data-level', snap.weeklyLevel);
@@ -1590,7 +1627,15 @@
       }
     }
 
-    const signals = scanDomSignals(doc);
+    const nowSignal = Date.now();
+    let signals;
+    if (S.lastUpdateArgs.streaming && S.cachedSignals && (nowSignal - S.lastSignalScanAt < 3000)) {
+      signals = S.cachedSignals;
+    } else {
+      signals = scanDomSignals(doc);
+      S.cachedSignals = signals;
+      S.lastSignalScanAt = nowSignal;
+    }
     const persistablePlan = (signals.planRes.confidence === 'high' || signals.planRes.confidence === 'model')
       ? signals.planRes.plan : null;
     const persistableConf = persistablePlan ? signals.planRes.confidence : null;
@@ -1627,7 +1672,8 @@
   function startSmoothTrack(durationMs) {
     if (!S.mounted || isUsagePath(root.location)) return;
     const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
-    const until = now + (durationMs || 280);
+    const dur = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 280;
+    const until = now + dur;
     if (until > S.trackUntil) S.trackUntil = until;
     if (S.trackRaf) return;
     const step = function () {
@@ -1653,6 +1699,8 @@
     S.routeHydrateUntil = Date.now() + 1800;
     S.lastResponseSig = { path: '', lastTurnEl: null, lastTurnOut: 0 };
     S.lastBarPos = '';
+    S.cachedSignals = null;
+    S.lastSignalScanAt = 0;
     S.lastUpdateArgs = { turns: [], streaming: false, wasStreaming: false, url: root.location ? root.location.href : '', doc: S.doc };
     if (S.draftEl) {
       S.draftEl.removeEventListener('input', onDraftInput);
@@ -1692,6 +1740,10 @@
     if (S.bar && S.bar.remove) S.bar.remove();
     if (S.tip && S.tip.remove) S.tip.remove();
     S.bar = null;
+    S.ctxMeter = S.ctxFill = S.dayMeter = S.dayFill = S.weekMeter = S.weekFill = null;
+    S.lastCtxTransform = S.lastDayTransform = S.lastWeekTransform = '';
+    S.cachedSignals = null;
+    S.lastSignalScanAt = 0;
     S.tip = null;
     S.doc = null;
     S.fromHomeSubmit = false;

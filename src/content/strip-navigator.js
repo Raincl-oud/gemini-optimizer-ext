@@ -10,14 +10,15 @@
   'use strict';
 
   const STRIP = Object.freeze({
-    ROW: 10, BASE_W: 14, BASE_H: 3, RADIUS: 2,
-    SCALE_X: Object.freeze([1.9, 1.45, 1.18]),
-    SCALE_Y: Object.freeze([1.67, 1.33, 1.0]),
-    PUSH: Object.freeze([0, 3, 5, 6]),
-    ACTIVE_SCALE_X: 1.45, COLLAPSED_OPACITY: 0.38, IDLE_OPACITY: 0.55, ACTIVE_OPACITY: 1, HOVER_OPACITY: 1
+    ROW: 15, BASE_W: 21, BASE_H: 6, RAIL_W: 40, RIGHT_BUFFER: 36, MIN_GAP: 6, RADIUS: 0,
+    SCALE_X: Object.freeze([1.52]),
+    SCALE_Y: Object.freeze([1.18]),
+    PUSH: Object.freeze([0]),
+    ACTIVE_SCALE_X: 1.28, COLLAPSED_OPACITY: 0.38, IDLE_OPACITY: 0.55, ACTIVE_OPACITY: 1, HOVER_OPACITY: 1
   });
   const LIST_PAD = 8;
-  const TRACK_PROPS = new Set(['width', 'margin-left', 'margin-right', 'padding-left', 'transform', 'flex-basis', 'left', 'grid-template-columns', '']);
+  const TRACK_PROPS = new Set(['width', 'margin-left', 'margin-right', 'padding-left', 'flex-basis', 'left', 'grid-template-columns']);
+  const LAYOUT_TRANSITION_SEL = 'mat-drawer, mat-drawer-content, .sidenav-with-history-container';
 
   function sameElements(a, b) {
     if (!a || !b || a.length !== b.length) return false;
@@ -42,14 +43,15 @@
         continue;
       }
       const d = Math.abs(i - h);
-      const sx = STRIP.SCALE_X[d] !== undefined ? STRIP.SCALE_X[d] : 1;
-      const sy = STRIP.SCALE_Y[d] !== undefined ? STRIP.SCALE_Y[d] : 1;
-      const ty = Math.sign(i - h) * STRIP.PUSH[Math.min(d, 3)];
+      const isHovered = d <= STRIP.RADIUS;
+      const sx = isHovered && STRIP.SCALE_X[d] !== undefined ? STRIP.SCALE_X[d] : 1;
+      const sy = isHovered && STRIP.SCALE_Y[d] !== undefined ? STRIP.SCALE_Y[d] : 1;
+      const ty = isHovered ? Math.sign(i - h) * (STRIP.PUSH[d] || 0) : 0;
       out[i] = {
         scaleX: Math.max(sx, activeX),
         scaleY: sy,
         translateY: ty === 0 ? 0 : ty,
-        opacity: d <= STRIP.RADIUS ? STRIP.HOVER_OPACITY : baseOpacity
+        opacity: isHovered ? STRIP.HOVER_OPACITY : baseOpacity
       };
     }
     return out;
@@ -64,13 +66,22 @@
   function computeRailPlacement(input) {
     const a = input.anchorRect;
     const row = input.row || STRIP.ROW;
-    const inset = input.inset !== undefined ? input.inset : 10;
+    const railW = input.railW || STRIP.RAIL_W;
+    const inset = input.inset !== undefined ? input.inset : 8;
     const minLeft = input.minLeft !== undefined ? input.minLeft : 8;
+    const minGap = input.minGap !== undefined ? input.minGap : STRIP.MIN_GAP;
+    const rightBuffer = input.rightBuffer !== undefined ? input.rightBuffer : STRIP.RIGHT_BUFFER;
     const vw = input.viewportW;
     const vh = input.viewportH;
-    const left = input.textLeft !== undefined
-      ? clamp(Math.round(input.textLeft - 34), minLeft, vw - 24)
-      : clamp(Math.round(a.left + inset), minLeft, vw - 24);
+    const safeLeft = Math.max(minLeft, Math.round(a.left + 8));
+    const maxLeft = Math.max(safeLeft, vw - railW);
+    let left;
+    if (input.textLeft !== undefined) {
+      const bufferedLeft = Math.round(input.textLeft - railW - minGap - rightBuffer);
+      left = clamp(bufferedLeft, safeLeft, maxLeft);
+    } else {
+      left = clamp(Math.round(a.left + inset), minLeft, Math.max(minLeft, vw - railW));
+    }
     const listH = Math.max(0, Math.min(input.count * row + 16, a.height - 48, vh - 96));
     const midTop = Math.round((vh - listH) / 2);
 
@@ -94,7 +105,7 @@
     doc: null, rail: null, list: null, tip: null, tipIdx: null, tipStatus: null, tipText: null,
     strips: [], collapsed: [], turnEls: [], turnIndex: new Map(),
     hover: -1, active: -1, onNav: null,
-    io: null, ioRoot: null, scrollEl: null, ro: null, roTargets: [], intersecting: new Set(),
+    io: null, ioRoot: null, scrollEl: null, ro: null, roTargets: [], roWidths: new WeakMap(), intersecting: new Set(),
     placeRaf: 0, trackRaf: 0, trackUntil: 0, moveRaf: 0, tipTimer: 0,
     cachedTextLeft: null, textLeftDirty: true, scrollOnlyPlace: true,
     tipVisible: false, mounted: false, lastPlace: ''
@@ -223,7 +234,8 @@
     S.textLeftDirty = true;
     if (!S.mounted || typeof root.requestAnimationFrame !== 'function') return;
     const now = root.performance ? root.performance.now() : Date.now();
-    const until = now + (durationMs || 360);
+    const dur = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 360;
+    const until = now + dur;
     if (until > S.trackUntil) S.trackUntil = until;
     if (S.trackRaf) return;
     const step = function () {
@@ -241,32 +253,44 @@
     const target = ev && ev.target;
     if (!target || target.nodeType !== 1) return;
     if (target.hasAttribute('data-gopt-owned')) return;
-    if (ev.propertyName && !TRACK_PROPS.has(ev.propertyName)) return;
     const s = Sel();
     const scroller = s.findChatScroller(S.doc);
     const main = s.queryFirst(S.doc, s.SEL.mainArea);
     const sidenav = s.queryFirst(S.doc, s.SEL.sidenav);
-    const isAnchor = function (a) { return !!(a && (a === target || target.contains(a))); };
-    const inSidenav = !!(sidenav && (sidenav === target || target.contains(sidenav) || sidenav.contains(target)));
-    if (isAnchor(scroller) || isAnchor(main) || inSidenav) {
-      S.textLeftDirty = true;
-      startSmoothTrack(360);
+    const isCore = target === scroller || target === main || target === sidenav;
+    const isLayout = isCore || (target.matches && (function () {
+      try { return target.matches(LAYOUT_TRANSITION_SEL); } catch (_) { return false; }
+    })());
+    if (!isLayout) return;
+    if (ev.propertyName) {
+      if (ev.propertyName === 'transform') {
+        if (!isCore) return;
+      } else if (!TRACK_PROPS.has(ev.propertyName)) {
+        return;
+      }
+    } else if (!isCore) {
+      return;
     }
+    S.textLeftDirty = true;
+    startSmoothTrack(240);
   }
 
   function applyTransforms() {
+    const activeHover = waveOk() ? S.hover : -1;
     const ts = computeStripTransforms({
       count: S.strips.length,
-      hoverIndex: waveOk() ? S.hover : -1,
+      hoverIndex: activeHover,
       activeIndex: S.active,
       collapsed: S.collapsed
     });
     for (let i = 0; i < ts.length; i++) {
-      const bar = S.strips[i].bar;
+      const strip = S.strips[i];
+      if (strip.el && strip.el.classList) strip.el.classList.toggle('is-hovered', i === activeHover);
+      const bar = strip.bar;
       const t = ts[i];
       const key = toTransformString(t) + '|' + t.opacity;
-      if (S.strips[i].key === key) continue;
-      S.strips[i].key = key;
+      if (strip.key === key) continue;
+      strip.key = key;
       bar.style.transform = toTransformString(t);
       bar.style.opacity = String(t.opacity);
     }
@@ -403,11 +427,22 @@
       setHover(-1, false);
     });
     d.addEventListener('transitionstart', onDocTransition, { capture: true, passive: true });
-    d.addEventListener('transitionrun', onDocTransition, { capture: true, passive: true });
     root.addEventListener('resize', onResizePlace, { passive: true });
 
     if (typeof root.ResizeObserver === 'function') {
-      S.ro = new root.ResizeObserver(function () { S.textLeftDirty = true; startSmoothTrack(360); });
+      S.ro = new root.ResizeObserver(function (entries) {
+        let widthChanged = false;
+        for (const entry of entries || []) {
+          const w = Math.round(entry && entry.contentRect ? entry.contentRect.width : 0);
+          if (S.roWidths.get(entry.target) !== w) {
+            S.roWidths.set(entry.target, w);
+            widthChanged = true;
+          }
+        }
+        if (!widthChanged) return;
+        S.textLeftDirty = true;
+        schedulePlace(false);
+      });
       observeAnchors();
     }
     S.mounted = true;
@@ -457,6 +492,16 @@
     if (!S.mounted) mount(root.document);
     const els = Array.from(turnEls || []);
     const n = els.length;
+    let unchanged = S.strips.length === n && sameElements(S.turnEls, els);
+    if (unchanged) {
+      for (let i = 0; i < n; i++) {
+        if (S.collapsed[i] !== (!!states && states[i] === 'collapsed')) {
+          unchanged = false;
+          break;
+        }
+      }
+    }
+    if (unchanged) return;
     while (S.strips.length < n) S.strips.push(createStrip(S.strips.length));
     while (S.strips.length > n) S.strips.pop().el.remove();
 
@@ -543,7 +588,6 @@
     S.roTargets = [];
     if (S.doc) {
       S.doc.removeEventListener('transitionstart', onDocTransition, { capture: true });
-      S.doc.removeEventListener('transitionrun', onDocTransition, { capture: true });
     }
     root.removeEventListener('resize', onResizePlace);
     S.rail.remove();
