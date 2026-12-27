@@ -10,6 +10,7 @@ desktop.ini
 *.crx
 *.pem
 dist/
+gemini-web-optimizer-v*/
 
 # Logs & temp files
 *.log
