@@ -259,17 +259,23 @@ check('collapse: computeRecollapseState 3-mode (114px Wrap pill), minTopOffset &
 });
 
 // ---------- navigator ----------
-check('navigator: hover transforms symmetric, monotonic, peak at hover', () => {
+check('navigator: hover highlights only the single hovered bar (no neighbor wave)', () => {
+  assert.equal(Nav.STRIP.ROW, 15);
+  assert.equal(Nav.STRIP.BASE_W, 21);
+  assert.equal(Nav.STRIP.BASE_H, 6);
+  assert.equal(Nav.STRIP.RADIUS, 0);
   const t = Nav.computeStripTransforms({ count: 9, hoverIndex: 4 });
-  for (let k = 1; k <= 4; k++) {
-    assert.equal(t[4 + k].scaleX, t[4 - k].scaleX);
-    assert.equal(t[4 + k].scaleY, t[4 - k].scaleY);
-    assert.equal(t[4 + k].translateY, -t[4 - k].translateY);
-  }
-  for (let i = 1; i < t.length; i++) assert.ok(t[i].translateY >= t[i - 1].translateY, 'monotonic at ' + i);
-  const maxX = Math.max(...t.map((x) => x.scaleX));
-  assert.equal(t[4].scaleX, maxX);
+  assert.equal(t[4].scaleX, Nav.STRIP.SCALE_X[0]);
+  assert.equal(t[4].scaleY, Nav.STRIP.SCALE_Y[0]);
   assert.equal(t[4].translateY, 0);
+  assert.equal(t[4].opacity, Nav.STRIP.HOVER_OPACITY);
+  for (let i = 0; i < t.length; i++) {
+    if (i === 4) continue;
+    assert.equal(t[i].scaleX, 1, 'neighbor ' + i + ' not widened');
+    assert.equal(t[i].scaleY, 1, 'neighbor ' + i + ' not thickened');
+    assert.equal(t[i].translateY, 0, 'neighbor ' + i + ' not pushed');
+    assert.equal(t[i].opacity, Nav.STRIP.IDLE_OPACITY, 'neighbor ' + i + ' keeps base opacity');
+  }
 });
 check('navigator: no hover -> zero translate, active widened, collapsed dimmed', () => {
   const t = Nav.computeStripTransforms({ count: 5, activeIndex: 2, collapsed: [true, false, false, false, false] });
@@ -282,26 +288,34 @@ check('navigator: no hover -> zero translate, active widened, collapsed dimmed',
 check('navigator: toTransformString', () => {
   assert.equal(Nav.toTransformString({ translateY: 3, scaleX: 1.9, scaleY: 1.67, opacity: 1 }), 'translate3d(0, 3px, 0) scale(1.9, 1.67)');
 });
-check('navigator: rail placement hugs textLeft and clamps dynamically across [textTop..textBottom]', () => {
+check('navigator: rail placement applies right buffer when space fits, drops buffer when tight, and clamps vertically', () => {
   const r0 = Nav.computeRailPlacement({ anchorRect: { left: 0, top: 0, height: 800 }, viewportW: 1200, viewportH: 900, count: 5 });
-  assert.equal(r0.left, 10);
-  assert.ok(r0.left + 28 <= 44, 'fits inside 44px left gutter');
+  assert.equal(r0.left, 8);
+  assert.ok(r0.left + 2 + Nav.STRIP.BASE_W <= 44, 'rest bar fits inside 44px left gutter');
   const r = Nav.computeRailPlacement({ anchorRect: { left: -100, top: 0, height: 800 }, viewportW: 1200, viewportH: 900, count: 5 });
   assert.ok(r.left >= 8);
   const r2 = Nav.computeRailPlacement({ anchorRect: { left: 5000, top: 0, height: 800 }, viewportW: 1200, viewportH: 900, count: 5 });
-  assert.ok(r2.left <= 1200 - 24);
+  assert.ok(r2.left <= 1200 - Nav.STRIP.RAIL_W);
   const r3 = Nav.computeRailPlacement({ anchorRect: { left: 0, top: 100, height: 800 }, viewportW: 1200, viewportH: 900, count: 500 });
   assert.ok(r3.height <= 800 - 48 && r3.height <= 900 - 96);
   assert.equal(r3.top, 100 + (800 - r3.height) / 2);
 
-  // Dynamic textLeft + 3-mode vertical clamping
-  const rTop = Nav.computeRailPlacement({
-    anchorRect: { left: 0, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
-    textLeft: 320, textTop: 500, textBottom: 2000
+  // Wide gutter: full right buffer active (440 - 40 - 6 - 36 = 358, clear of sidebar at 260)
+  const rWide = Nav.computeRailPlacement({
+    anchorRect: { left: 260, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
+    textLeft: 440, textTop: 500, textBottom: 2000
   });
-  assert.equal(rTop.left, 286);
-  assert.equal(rTop.mode, 'top');
-  assert.equal(rTop.top, 508);
+  assert.equal(rWide.left, 358);
+  assert.equal(rWide.mode, 'top');
+  assert.equal(rWide.top, 508);
+
+  // Tight 100% full-width with sidebar open (textLeft = 260 + 44 = 304): buffer turns off & clamps to sidebar + 8 = 268
+  const rTight = Nav.computeRailPlacement({
+    anchorRect: { left: 260, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
+    textLeft: 304, textTop: -300, textBottom: 1500
+  });
+  assert.equal(rTight.left, 268);
+  assert.equal(rTight.mode, 'middle');
 
   const rMid1 = Nav.computeRailPlacement({
     anchorRect: { left: 0, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
@@ -311,15 +325,17 @@ check('navigator: rail placement hugs textLeft and clamps dynamically across [te
     anchorRect: { left: 0, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
     textLeft: 320, textTop: -600, textBottom: 1200
   });
+  assert.equal(rMid1.left, 238);
   assert.equal(rMid1.mode, 'middle');
   assert.equal(rMid1.top, Math.round((900 - rMid1.height) / 2));
   assert.equal(rMid2.top, rMid1.top, 'middle top stays static during middle scroll');
 
+  // Tight 100% full-width with sidebar closed (textLeft = 44): buffer turns off & clamps to 8
   const rBot = Nav.computeRailPlacement({
     anchorRect: { left: 0, top: 0, height: 900 }, viewportW: 1400, viewportH: 900, count: 10,
     textLeft: 44, textTop: -2000, textBottom: 300
   });
-  assert.equal(rBot.left, 10);
+  assert.equal(rBot.left, 8);
   assert.equal(rBot.mode, 'bottom');
   assert.equal(rBot.top, 300 - rBot.height - 8);
 });
@@ -984,7 +1000,9 @@ check('token-tracker: unsynced/synced snapshots, local expiry reset, uniform % u
   assert.ok(/html\.gopt-active\.gopt-token-bar-active/.test(overlay) && /visibility:\s*hidden !important/.test(overlay));
   assert.ok(overlay.includes('.disclaimer-container'));
   assert.ok(/\.gopt-token-bar\s*\{[^}]*bottom:\s*4px;[^}]*z-index:\s*2147482900;[^}]*justify-content:\s*flex-start;/s.test(overlay));
-  assert.ok(/\.gopt-tk-meter\s*\{[^}]*flex:\s*1 1 64px;[^}]*height:\s*10px;/s.test(overlay));
+  assert.ok(/\.gopt-tk-item\s*\{/.test(overlay) && /\.gopt-tk-item-ctx\s*\{/.test(overlay));
+  assert.ok(/\.gopt-tk-meter\s*\{[^}]*flex:\s*1 1 40px;[^}]*height:\s*7px;/s.test(overlay));
+  assert.ok(/\.gopt-tk-meter\[data-state="pending"\]/.test(overlay) && /\.gopt-token-bar\.is-compact/.test(overlay) && /\.gopt-token-bar\.is-tight/.test(overlay));
   assert.ok(/\.gopt-tk-fill\s*\{/.test(overlay) && /\.gopt-token-tooltip\s*\{/.test(overlay));
 
   const tkSrc = read('src', 'content', 'token-tracker.js');
@@ -1127,6 +1145,7 @@ check('token-tracker: end-to-end mount + update + chrome.storage.onChanged live 
       textContent: '',
       hidden: false,
       children,
+      attrs,
       appendChild(c) { children.push(c); return c; },
       setAttribute(k, v) { attrs[k] = String(v); },
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
@@ -1226,13 +1245,23 @@ check('token-tracker: end-to-end mount + update + chrome.storage.onChanged live 
     assert.equal(bar.style.bottom, '8px');
     assert.equal(bar.style.top, '');
 
-    const ctxSpan = bar.children.find((c) => c.className === 'gopt-tk-ctx');
-    const span5h = bar.children.find((c) => c.className === 'gopt-tk-day');
-    const spanWeek = bar.children.find((c) => c.className === 'gopt-tk-week');
+    const ctxItem = bar.children.find((c) => c.className === 'gopt-tk-item gopt-tk-item-ctx');
+    const dayItem = bar.children.find((c) => c.className === 'gopt-tk-item gopt-tk-item-day');
+    const weekItem = bar.children.find((c) => c.className === 'gopt-tk-item gopt-tk-item-week');
+    assert.ok(ctxItem && dayItem && weekItem, 'bar renders 3 independent metric groups');
+    const ctxSpan = ctxItem.children.find((c) => c.className === 'gopt-tk-ctx');
+    const span5h = dayItem.children.find((c) => c.className === 'gopt-tk-day');
+    const spanWeek = weekItem.children.find((c) => c.className === 'gopt-tk-week');
+    const ctxMeter = ctxItem.children.find((c) => c.className === 'gopt-tk-meter gopt-tk-meter-ctx');
+    const dayMeter = dayItem.children.find((c) => c.className === 'gopt-tk-meter gopt-tk-meter-day');
+    const weekMeter = weekItem.children.find((c) => c.className === 'gopt-tk-meter gopt-tk-meter-week');
+    assert.ok(ctxMeter && dayMeter && weekMeter, 'each metric group has its own meter');
+    assert.equal(ctxMeter.attrs['data-state'], 'ready');
+    assert.equal(dayMeter.attrs['data-state'], 'pending');
+    assert.equal(weekMeter.attrs['data-state'], 'pending');
     assert.ok(ctxSpan && ctxSpan.textContent.includes('/ 1M'), 'auto-detected AI Pro 1M cap: ' + (ctxSpan && ctxSpan.textContent));
     assert.equal(span5h.textContent, '5h ...');
     assert.equal(spanWeek.textContent, 'Week ...');
-    assert.equal(bar.children[bar.children.length - 1].className, 'gopt-tk-meter', 'meter sits on right edge after left-aligned text');
 
     // Simulate background /usage sync arriving via chrome.storage.onChanged
     const now = Date.now();
@@ -1251,6 +1280,10 @@ check('token-tracker: end-to-end mount + update + chrome.storage.onChanged live 
     }, 'local');
     assert.ok(span5h.textContent.startsWith('5h 12%'), 'synced 5h bar text: ' + span5h.textContent);
     assert.ok(spanWeek.textContent.startsWith('Week 7%'), 'synced weekly bar text: ' + spanWeek.textContent);
+    assert.equal(dayMeter.attrs['data-state'], 'ready');
+    assert.equal(weekMeter.attrs['data-state'], 'ready');
+    assert.equal(dayMeter.children[0].style.transform, 'scaleX(0.1200)');
+    assert.equal(weekMeter.children[0].style.transform, 'scaleX(0.0700)');
 
     // Regression: fast 1-answer reply (even without wasStreaming: true) and 1-word answer after prompt must trigger 'response' sync;
     // prepending older turns at top & storageListener updates must NOT trigger spurious syncs.
@@ -1602,7 +1635,8 @@ check('token-tracker: manual click/Enter sync, scroll-idle sync deferral, MathML
     assert.ok(bar.attrs['aria-label'].includes('sync'));
 
     // Initial answer completion in unsynced store anchors provisional 5h/weekly countdown (~5h 0m)
-    const span5h = bar.children.find((c) => c.className === 'gopt-tk-day');
+    const dayItem = bar.children.find((c) => c.className === 'gopt-tk-item gopt-tk-item-day');
+    const span5h = dayItem.children.find((c) => c.className === 'gopt-tk-day');
     assert.equal(span5h.textContent, '5h ...');
     const firstReplyTurn = {
       querySelector: (s) => (s === 'user-query' ? { textContent: 'q1' } : s === 'model-response' ? { textContent: 'first completed reply' } : null)
@@ -2459,6 +2493,432 @@ check('folder-manager: LR26 DOM injection (Notebook vs chatsSection fallback), 1
   assert.ok(overlay.includes('html.gopt-folders-active :is(gem-nav-list-item, [data-test-id="conversation"])[data-gopt-in-folder="1"]'));
   assert.ok(!overlay.includes('.gopt-folders-count') && !overlay.includes('.gopt-folder-badge'), 'count badge CSS removed');
   assert.ok(overlay.includes('.gopt-color-custom') && overlay.includes('.gopt-folder-card.is-expanded') && overlay.includes('.gopt-menu-item.is-danger:hover'));
+});
+
+// ---------- Fixes #1, #2, #4, #6, #7, #8 ----------
+check('fix #1: shallow CSS (no deep :has/.katex), mid-stream latexHeavy, throttles & width-only RO', () => {
+  const earlyCss = read('src', 'content', 'early-perf.css');
+  assert.ok(!/:has\(>\s*:is\(/.test(earlyCss), 'no deep :has(> :is( rule in early-perf.css');
+  assert.ok(!/:not\(:is\([^}]*\.katex[^}]*\)\s*\*\)/.test(earlyCss), 'no deep .katex descendant walk in early-perf.css');
+  assert.ok(/html\.gopt-latex-heavy \.gopt-turn-streaming \.katex-mathml/.test(earlyCss), 'heavy LaTeX mid-stream hides mathml');
+  assert.ok(/\.gopt-turn-streaming :is\(\.katex-display, \.math-block, math-block\)\s*\{\s*contain:\s*layout style;/.test(earlyCss));
+
+  const mainSrc = read('src', 'content', 'main.js');
+  assert.ok(mainSrc.includes('LATEX_CHECK_MS') && mainSrc.includes('turnKatex >= LATEX_HEAVY_THRESHOLD'), 'mid-stream latexHeavy detection');
+  assert.ok(mainSrc.includes('TOKEN_STREAM_THROTTLE_MS') && mainSrc.includes('HEAVY_TOKEN_STREAM_THROTTLE_MS'), 'streaming token throttle');
+  assert.ok(mainSrc.includes('state.lastTextOptKey') && mainSrc.includes('if (key === state.lastTextOptKey) return;'), 'applyTextOpt dirty guard');
+  assert.ok(mainSrc.includes('scrollBtnRoRects'), 'width/composer-aware scrollBtnRo');
+  assert.ok(mainSrc.includes('scheduleDeferredTagging(changed)') && mainSrc.includes('state.latexHeavy || changed.length > 8'), 'defers tagging on latexHeavy');
+  assert.ok(!mainSrc.includes('i >= lastIdx - 1'), 'no redundant re-hashing of last 2 turns every refresh');
+
+  const navSrc = read('src', 'content', 'strip-navigator.js');
+  assert.ok(navSrc.includes('roWidths: new WeakMap()') && navSrc.includes('if (!widthChanged) return;'), 'navigator width-only RO');
+  assert.ok(!navSrc.includes('transitionrun'), 'removed redundant transitionrun listener');
+  assert.ok(/if \(unchanged\) return;/.test(navSrc), 'navigator update() no-ops when unchanged');
+});
+
+check('fix #2: sticky streaming removed, stopButton scoped, clearPrewrap, appendChild & stale watchdog', () => {
+  assert.ok(!Selectors.SEL.streamingHint.includes('model-response:not(:has(message-actions))'), 'sticky :not(:has(message-actions)) removed');
+  assert.ok(Selectors.SEL.stopButton.every((s) => !/^button\[aria-label\*="(?:Stop|Hentikan)"/i.test(s) && s !== 'button.stop'), 'stopButton must be composer-scoped or explicit stop-response');
+  assert.equal(typeof Selectors.hasVisibleStopButton, 'function');
+
+  // Verify Early.clearPrewrap removes gopt-prewrap cleanly
+  const cls = new Set(['gopt-prewrap']);
+  const mockDoc = {
+    documentElement: {
+      classList: {
+        contains: (c) => cls.has(c),
+        toggle: (c, on) => { if (on) cls.add(c); else cls.delete(c); }
+      }
+    }
+  };
+  Early.clearPrewrap(mockDoc);
+  assert.equal(cls.has('gopt-prewrap'), false, 'clearPrewrap removes gopt-prewrap');
+
+  const cSrc = read('src', 'content', 'collapse-manager.js');
+  assert.ok(!/\.prepend\(/.test(cSrc), 'collapse-manager uses appendChild instead of prepend (Angular-safe)');
+  assert.ok(cSrc.includes("setClass(el, 'gopt-turn-latest', !!isLatest);"), 'explicit .gopt-turn-latest class');
+
+  const earlyCss = read('src', 'content', 'early-perf.css');
+  assert.ok(/\.gopt-turn-latest,\s*\.gopt-turn-streaming\s*\{\s*content-visibility:\s*visible;/.test(earlyCss));
+
+  const mainSrc = read('src', 'content', 'main.js');
+  assert.ok(mainSrc.includes('STREAM_STALE_MS') && mainSrc.includes('hasVisibleStopButton'), 'stale-stream watchdog present');
+  assert.ok(mainSrc.includes('state.streamTurnEl') && mainSrc.includes('turnEl !== state.streamTurnEl || sigLen !== state.streamSigLen || hasStop'), 'stale-stream watchdog tracks streamTurnEl without re-trigger loop');
+  assert.ok(mainSrc.includes('syncEarlyMirror(false)') && mainSrc.includes('syncEarlyMirror(true)'), 'syncEarlyMirror avoids re-adding gopt-prewrap on live settings changes');
+  assert.ok(/function onReattachHint[\s\S]*?unbindReattachHints\(\);\s*\n\s*attachToChat\(\);/.test(mainSrc), 'onReattachHint unconditionally re-arms bodyObserver for async chatScroller mount');
+  assert.ok(mainSrc.includes('Navigator.startSmoothTrack(0)') && mainSrc.includes('Collapse.startStickyTrack(0)'), 'reduced-motion width/fullWidth toggle still repositions once');
+  assert.ok(mainSrc.includes('Early.clearPrewrap(document)'), 'main clears gopt-prewrap post-boot');
+  assert.ok(mainSrc.includes('bindReattachHints'), 'chatRoot recovery after 30s Home idle');
+
+  const navSrc = read('src', 'content', 'strip-navigator.js');
+  const colSrc = read('src', 'content', 'collapse-manager.js');
+  assert.ok(navSrc.includes('Number.isFinite(durationMs) ? Math.max(0, durationMs) : 360'), 'startSmoothTrack(0) honors 0ms single frame');
+  assert.ok(colSrc.includes('Number.isFinite(durationMs) ? Math.max(0, durationMs) : 280'), 'startStickyTrack(0) honors 0ms single frame');
+});
+
+check('fix #4: getPromptText skips empty userText candidates, labels media/files & collapse heals (Empty prompt)', () => {
+  assert.equal(Selectors.EMPTY_PROMPT, '(Empty prompt)');
+
+  // Empty first .query-text node should fall through to next non-empty candidate
+  const emptyCand = { textContent: '   ', cloneNode: () => ({ textContent: '   ', querySelectorAll: () => [] }) };
+  const realCand = { textContent: 'Real prompt text', cloneNode: () => ({ textContent: 'Real prompt text', querySelectorAll: () => [] }) };
+  const turnFallback = {
+    querySelector: (s) => (s === 'user-query' ? {
+      querySelectorAll: (qs) => (qs === '.query-text' ? [emptyCand, realCand] : [])
+    } : null)
+  };
+  assert.equal(Selectors.getPromptText(turnFallback), 'Real prompt text');
+
+  // File attachment fallback with filename
+  const fileEl = { textContent: 'report.pdf', cloneNode: () => ({ textContent: 'report.pdf', querySelectorAll: () => [] }) };
+  const fileTurn = {
+    querySelector: (s) => (s === 'user-query' ? {
+      querySelectorAll: () => [],
+      querySelector: (qs) => (qs === '[data-test-id*="file" i]' ? fileEl : null),
+      cloneNode: () => ({ textContent: '', querySelectorAll: () => [] })
+    } : null)
+  };
+  assert.equal(Selectors.getPromptText(fileTurn), '[File: report.pdf]');
+
+  // Image-only prompt fallback
+  const imgTurn = {
+    querySelector: (s) => (s === 'user-query' ? {
+      querySelectorAll: () => [],
+      querySelector: (qs) => (qs.includes('img:') ? { tagName: 'IMG' } : null),
+      cloneNode: () => ({ textContent: '', querySelectorAll: () => [] })
+    } : null)
+  };
+  assert.equal(Selectors.getPromptText(imgTurn), '(Image prompt)');
+
+  // collapse-manager never poisons snippetCache with (Empty prompt) and retries boundedly
+  const cSrc = read('src', 'content', 'collapse-manager.js');
+  assert.ok(cSrc.includes('cache.isEmpty') && cSrc.includes('EMPTY_RETRY_DELAYS'), 'non-poisoning snippetCache + bounded retry');
+});
+
+check('fix #6: computeQuotaSnapshot exposes window5hClamped & weeklyClamped with independent levels', () => {
+  const now = 1_700_000_000_000;
+  const unsynced = TokenTracker.computeQuotaSnapshot(null, { plan: 'pro', inputTokens: 1000, outputTokens: 2000, now });
+  assert.equal(unsynced.window5hClamped, 0);
+  assert.equal(unsynced.weeklyClamped, 0);
+
+  const synced = TokenTracker.computeQuotaSnapshot({
+    detectedPlan: 'pro', planConfidence: 'high', syncedAt: now,
+    window5hPct: 65, window5hResetAt: now + 3600000,
+    weeklyPct: 92, weeklyResetAt: now + 86400000
+  }, { plan: 'pro', inputTokens: 100000, outputTokens: 100000, now });
+  assert.equal(synced.ctxClamped, 0.2);
+  assert.equal(synced.ctxLevel, 'normal');
+  assert.equal(synced.window5hClamped, 0.65);
+  assert.equal(synced.window5hLevel, 'warn');
+  assert.equal(synced.weeklyClamped, 0.92);
+  assert.equal(synced.weeklyLevel, 'crit');
+});
+
+check('fix #7: findConvMenuButton handles descendant & sibling layouts + folder row menu proxy & cleanup', () => {
+  // Descendant layout
+  const descBtn = { textContent: '', hasAttribute: () => false, closest: () => null };
+  const descItem = {
+    querySelectorAll: (s) => (s === 'button[data-test-id="actions-menu-button"]' ? [descBtn] : []),
+    closest: () => null,
+    parentElement: null
+  };
+  assert.equal(Selectors.findConvMenuButton(descItem), descBtn);
+
+  // Sibling layout: .conversation-items-container wraps item + .conversation-actions-container button
+  const sibBtn = { textContent: 'more_vert', hasAttribute: () => false, closest: (s) => (s === '.conversation-actions-container' ? sibActions : null) };
+  const sibActions = { querySelectorAll: (s) => (s === 'button[data-test-id="actions-menu-button"]' ? [sibBtn] : []) };
+  const sibContainer = {
+    querySelectorAll: (s) => (s === 'button[data-test-id="actions-menu-button"]' ? [sibBtn] : [])
+  };
+  const sibItem = {
+    querySelectorAll: () => [],
+    closest: (s) => (s.includes('conversation-items-container') ? sibContainer : null),
+    parentElement: sibContainer
+  };
+  assert.equal(Selectors.findConvMenuButton(sibItem), sibBtn);
+
+  // Multi-item shared parent containing fallback a[href*="/app/"] links must NOT leak another chat's menu button
+  const otherBtn = { textContent: 'more_vert', hasAttribute: () => false, closest: () => null };
+  const sharedListParent = {
+    querySelectorAll: (s) => (s.includes('a[href*="/app/"]') ? [{}, {}] : s.includes('actions-menu-button') ? [otherBtn] : [])
+  };
+  const bareItem = {
+    querySelectorAll: () => [],
+    closest: () => null,
+    parentElement: sharedListParent
+  };
+  assert.equal(Selectors.findConvMenuButton(bareItem), null, 'must not return menu button from shared multi-link parent');
+
+  // Folder manager source contracts + proxy CSS
+  const folderSrc = read('src', 'content', 'folder-manager.js');
+  assert.ok(folderSrc.includes('gopt-folder-chat-menu') && folderSrc.includes('openNativeConvMenu'), 'folder chat row 3-dot button wired');
+  assert.ok(folderSrc.includes('data-gopt-menu-proxy') && folderSrc.includes('findSiblingMenuHost'), 'proxy handles descendant and sibling button layouts');
+  assert.ok(folderSrc.includes('clearMenuProxy') && folderSrc.includes('watchedDeletedConvId') && folderSrc.includes('watchedDeletedConfirmed'), 'proxy cleanup + delete-confirmed auto-removal');
+  assert.ok(folderSrc.includes('docClickListener') && folderSrc.includes('.cdk-overlay-container'), 'overlay click/pointerdown guard prevents premature proxy teardown');
+  assert.ok(folderSrc.includes('characterData: true'), 'live rename sync via characterData');
+  assert.ok(overlay.includes('html.gopt-folders-active [data-gopt-menu-proxy="1"],'));
+  assert.ok(overlay.includes('html.gopt-folders-active :is(gem-nav-list-item, [data-test-id="conversation"])[data-gopt-in-folder="1"][data-gopt-menu-proxy="1"]'));
+  assert.ok(overlay.includes('.gopt-folder-chat-menu'));
+
+  // Unused dead state removed + 0ms single-frame parity
+  const tkSrc = read('src', 'content', 'token-tracker.js');
+  assert.ok(!tkSrc.includes('lastFillTransform'), 'removed unused S.lastFillTransform');
+  assert.ok(tkSrc.includes('Number.isFinite(durationMs) ? Math.max(0, durationMs) : 280'), 'TokenTracker.startSmoothTrack(0) honors 0ms');
+  assert.ok(folderSrc.includes("actEl.getAttribute('data-test-id')"), 'locale-agnostic delete detection via data-test-id');
+});
+
+check('fix #8: user-query flex:0 0 auto, flex-start packing, shallow thinking/loading alignment rules', () => {
+  const css = read('src', 'content', 'early-perf.css');
+  const uqRule = css.match(/html\.gopt-text-fullwidth\s+:is\(\s*user-query,[\s\S]*?\}/);
+  assert.ok(uqRule && /flex:\s*0 0 auto !important/.test(uqRule[0]) && !/flex:\s*1 1 auto/.test(uqRule[0]), 'user-query must use flex: 0 0 auto !important');
+  const mrRule = css.match(/html\.gopt-text-fullwidth\s+:is\(\s*model-response,[\s\S]*?markdown-main-panel\s*\)\s*\{[\s\S]*?\}/);
+  assert.ok(mrRule && !/\buser-query\b/.test(mrRule[0]), 'user-query must be split out of model-response flex: 1 1 auto rule');
+  assert.ok(/justify-content:\s*flex-start !important/.test(css) && /align-content:\s*flex-start !important/.test(css));
+  for (const sel of ['model-thoughts', '.thoughts-container', '.thoughts-wrapper', 'pending-request', 'tool-response', 'extension-response', 'code-block']) {
+    assert.ok(css.includes(sel), 'early-perf.css must include ' + sel);
+  }
+  assert.ok(/width:\s*100% !important;[\s\S]*?margin-inline:\s*0 !important;[\s\S]*?align-self:\s*stretch !important;/.test(css));
+  // Wildcard > wrapper rule must NOT force width: 100% !important on flex-row siblings
+  const genericWrapRule = css.match(/\/\* Generic 1-level wrappers[\s\S]*?\n\}/);
+  assert.ok(genericWrapRule && !/(?<![-\w])width:\s*100% !important/.test(genericWrapRule[0]), 'generic wrapper rule must not force width: 100%');
+  assert.ok(genericWrapRule[0].includes(':not(span)') && genericWrapRule[0].includes(':not(mat-spinner)') && genericWrapRule[0].includes(':not([class*="logo" i])') && genericWrapRule[0].includes(':not(lottie-animation)'), 'excludes spans, spinners, icons, logos, and lottie');
+});
+
+// ---------- Follow-up Fixes (Screenshots 1 & 2) ----------
+check('followup #1: icon fonts excluded from code-block/table font-family overrides + code-block full-width', () => {
+  const tableFont = overlay.match(/:is\(table, table \*\)[^\n{]*\{/);
+  const codeFont = overlay.match(/:is\(pre, code, code-block, pre \*, code \*, code-block \*\)[^\n{]*\{/);
+  for (const rule of [tableFont && tableFont[0], codeFont && codeFont[0]]) {
+    assert.ok(rule, 'font override rule exists');
+    for (const excl of [':not(mat-icon)', ':not(.mat-icon)', ':not([fonticon])', ':not(.google-symbols)', ':not(.material-icons)', ':not([class*="material-symbols"])', ':not([class*="google-symbols"])', ':not(mat-icon *)']) {
+      assert.ok(rule.includes(excl), 'missing icon exclusion: ' + excl);
+    }
+  }
+  assert.ok(codeFont[0].includes(':not(.code-block-decoration button)') && codeFont[0].includes(':not([data-gopt-owned])'), 'excludes code-block header buttons and owned toggle');
+  const earlyCss = read('src', 'content', 'early-perf.css');
+  assert.ok(/code-block > \.code-block/.test(earlyCss), 'early-perf.css aligns code-block full-width');
+});
+
+check('followup #2: auto-minimize code-block + Maximize/Minimize button to right of Copy button', () => {
+  assert.ok(Array.isArray(Selectors.SEL.codeBlock) && Array.isArray(Selectors.SEL.codeBlockHeader) && Array.isArray(Selectors.SEL.codeBlockActions));
+  assert.equal(typeof Collapse.syncCodeBlocks, 'function');
+  assert.ok(overlay.includes('code-block[data-gopt-code-collapsed="1"]') && overlay.includes('.gopt-code-toggle-btn'));
+  assert.ok(overlay.includes('[data-gopt-code-actions="1"]'), 'inline actions container styling present');
+
+  const prevDoc = globalThis.document;
+  const prevSel = globalThis.GeminiOptSelectors;
+  const mkNode = (tag, cls = '') => {
+    const attrs = {};
+    const children = [];
+    const clSet = new Set(cls ? cls.split(/\s+/).filter(Boolean) : []);
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: cls,
+      attrs,
+      children,
+      parentElement: null,
+      type: '',
+      get firstChild() { return children[0] || null; },
+      classList: {
+        contains: (c) => clSet.has(c),
+        add: (...cs) => cs.forEach((c) => clSet.add(c)),
+        remove: (...cs) => cs.forEach((c) => clSet.delete(c)),
+        toggle: (c, on) => { const n = on === undefined ? !clSet.has(c) : !!on; if (n) clSet.add(c); else clSet.delete(c); return n; }
+      },
+      hasAttribute: (k) => k in attrs,
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute(k, v) { attrs[k] = String(v); },
+      removeAttribute(k) { delete attrs[k]; },
+      appendChild(c) { c.parentElement = node; children.push(c); return c; },
+      removeChild(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); },
+      querySelector: (s) => {
+        if (s && s.startsWith('.')) {
+          const clsName = s.slice(1);
+          return children.find((c) => c.className && c.className.split(/\s+/).includes(clsName)) || null;
+        }
+        return null;
+      },
+      querySelectorAll: () => [],
+      closest: () => null
+    };
+    return node;
+  };
+
+  try {
+    const docListeners = {};
+    globalThis.GeminiOptSelectors = Selectors;
+    globalThis.document = {
+      createElement: (tag) => mkNode(tag),
+      createElementNS: (_ns, tag) => mkNode(tag),
+      createTextNode: (t) => ({ textContent: t }),
+      addEventListener: (ev, fn) => { docListeners[ev] = fn; }
+    };
+
+    const mkCodeBlock = (lines, withDirectHeader = false) => {
+      const pre = mkNode('pre');
+      const code = mkNode('code');
+      code.textContent = Array.from({ length: lines }, (_, i) => 'line ' + (i + 1)).join('\n');
+      pre.appendChild(code);
+      const bodyWrap = mkNode('div', 'animated-opacity');
+      bodyWrap.appendChild(pre);
+      bodyWrap.querySelector = (s) => (s === 'pre' ? pre : s === 'code' || s === 'pre code' ? code : null);
+      bodyWrap.contains = (x) => x === pre || x === code;
+      const animCalls = [];
+      bodyWrap.animate = (frames, opts) => {
+        const a = { frames, opts, onfinish: null, oncancel: null, cancelled: false, cancel() { this.cancelled = true; if (this.oncancel) this.oncancel(); } };
+        animCalls.push(a);
+        return a;
+      };
+      bodyWrap.getBoundingClientRect = () => ({
+        height: cb.attrs['data-gopt-code-collapsed'] === '1' ? 180 : 480
+      });
+
+      const copyBtn = mkNode('button', 'copy-button');
+      const header = mkNode('div', 'code-block-decoration');
+      let actionsHost = null;
+      if (withDirectHeader) {
+        header.appendChild(mkNode('span', 'lang'));
+        header.appendChild(copyBtn);
+        header.querySelector = (s) => (s === 'button:not([data-gopt-owned])' ? copyBtn : null);
+      } else {
+        actionsHost = mkNode('div', 'buttons');
+        actionsHost.appendChild(copyBtn);
+        header.appendChild(actionsHost);
+        header.querySelector = (s) => {
+          if (s === '.buttons') return actionsHost;
+          if (s === '.gopt-code-toggle-btn') return actionsHost.children.find((c) => c.className === 'gopt-code-toggle-btn') || null;
+          return null;
+        };
+      }
+      header.nextElementSibling = bodyWrap;
+      const cb = mkNode('code-block');
+      cb.appendChild(header);
+      cb.appendChild(bodyWrap);
+      cb.querySelector = (s) => {
+        if (s === '.code-block-decoration') return header;
+        if (s === '[data-gopt-code-body="1"]') return bodyWrap.attrs['data-gopt-code-body'] === '1' ? bodyWrap : null;
+        if (s === 'pre code' || s === 'code') return code;
+        if (s === 'pre') return pre;
+        return null;
+      };
+      return { cb, header, actionsHost, copyBtn, bodyWrap, pre, code, animCalls };
+    };
+
+    const longBlock = mkCodeBlock(12);
+    const shortBlock5 = mkCodeBlock(5);
+    const cbWithHeader = longBlock.cb;
+    const header = longBlock.header;
+    const actionsHost = longBlock.actionsHost;
+    const copyBtn = longBlock.copyBtn;
+
+    // Headerless streaming code-block must NOT be minimized prematurely
+    const cbStreaming = mkNode('code-block');
+    const turn = mkNode('div');
+    turn.querySelectorAll = (s) => (s.startsWith('code-block') ? [cbWithHeader, shortBlock5.cb, cbStreaming] : []);
+
+    const count = Collapse.syncCodeBlocks([turn]);
+    assert.equal(count, 1, 'initializes only code-block with header and >5 lines');
+    assert.equal(header.attrs['data-gopt-code-header'], '1', 'stamps header');
+    assert.equal(longBlock.bodyWrap.attrs['data-gopt-code-body'], '1', 'stamps body wrapper for gradual fade & WAAPI');
+    assert.equal(cbWithHeader.attrs['data-gopt-code-collapsed'], '1', 'auto-minimizes >5-line block by default');
+    assert.equal(shortBlock5.cb.attrs['data-gopt-code-collapsed'], undefined, 'does NOT minimize <=5-line block');
+    assert.equal(shortBlock5.actionsHost.children.length, 1, 'no toggle button added to <=5-line block');
+    assert.equal(cbStreaming.attrs['data-gopt-code-collapsed'], undefined, 'leaves headerless streaming block open');
+    assert.ok(overlay.includes('max-height: calc(8lh + 18px) !important;'), 'collapsed preview caps at 8 lines');
+    assert.ok(overlay.includes('mask-image: linear-gradient(to bottom, #000 0%, #000 calc(5.2lh + 14px)'), 'gradual fade from line 6 to line 8 via mask-image');
+    assert.ok(overlay.includes('code-block[data-gopt-code-animating="1"] pre'), 'lifts max-height cleanly while WAAPI height animates');
+    assert.equal(actionsHost.attrs['data-gopt-code-actions'], '1', 'marks sibling actions host inline');
+    assert.equal(actionsHost.children.length, 2, 'appends toggle button next to Copy button');
+    assert.equal(actionsHost.children[0], copyBtn, 'Copy button stays on left');
+    const toggleBtn = actionsHost.children[1];
+    assert.equal(toggleBtn.className, 'gopt-code-toggle-btn');
+    assert.equal(toggleBtn.attrs['data-gopt-owned'], '');
+    assert.equal(toggleBtn.attrs['aria-expanded'], 'false');
+    assert.equal(toggleBtn.firstChild.attrs.width, '18', 'toggle arrow matches sibling icon size');
+    assert.equal(toggleBtn.firstChild.attrs['stroke-width'], '2.4', 'toggle arrow stroke matches sibling icon weight');
+    assert.ok(/\.gopt-folder-chats-list[\s\S]*?border-left:\s*2px solid color-mix\(in srgb, var\(--gopt-f-dot, var\(--gopt-border\)\) 60%, transparent\)/.test(overlay), 'folder vertical guide inherits preset folder color');
+    assert.ok(read('src', 'content', 'folder-manager.js').includes('applyGuideColor(chatsList, folder.color)'), 'folder vertical guide applies custom hex color too');
+
+    // Syncing again preserves initialized state & does not duplicate button
+    assert.equal(Collapse.syncCodeBlocks([turn]), 0);
+    assert.equal(actionsHost.children.length, 2);
+
+    // Toggle click handler flips collapsed <-> expanded, runs smooth WAAPI animation, and preserves manual state
+    Collapse.sync([turn], { autoCollapse: true, openPastChats: 4 });
+    toggleBtn.closest = (s) => (s === '.gopt-code-toggle-btn' ? toggleBtn : s === 'code-block' ? cbWithHeader : null);
+    let stopped = false;
+    docListeners.click({ target: toggleBtn, preventDefault: () => {}, stopPropagation: () => { stopped = true; } });
+    assert.equal(stopped, true);
+    assert.equal(cbWithHeader.attrs['data-gopt-code-collapsed'], '0', 'clicking toggle maximizes code-block');
+    assert.equal(toggleBtn.attrs['aria-expanded'], 'true');
+    assert.equal(longBlock.animCalls.length, 1, 'runs smooth WAAPI height transition on maximize');
+    assert.equal(longBlock.animCalls[0].frames[0].height, '180px');
+    assert.equal(longBlock.animCalls[0].frames[1].height, '480px');
+    assert.equal(longBlock.animCalls[0].opts.easing, 'cubic-bezier(0.23, 1, 0.32, 1)');
+    assert.equal(cbWithHeader.attrs['data-gopt-code-animating'], '1');
+    longBlock.animCalls[0].onfinish();
+    assert.equal(cbWithHeader.attrs['data-gopt-code-animating'], undefined, 'clears animating flag on finish');
+
+    // Re-evaluating after removing init stamp respects WeakSet expandedCodeBlocks
+    delete cbWithHeader.attrs['data-gopt-code-init'];
+    Collapse.syncCodeBlocks([turn]);
+    assert.equal(cbWithHeader.attrs['data-gopt-code-collapsed'], '0', 'manual maximize persists across re-sync');
+
+    // Clicking again minimizes with smooth reverse animation
+    docListeners.click({ target: toggleBtn, preventDefault: () => {}, stopPropagation: () => {} });
+    assert.equal(cbWithHeader.attrs['data-gopt-code-collapsed'], '1');
+    assert.equal(toggleBtn.attrs['aria-expanded'], 'false');
+    assert.equal(longBlock.animCalls.length, 2, 'runs smooth WAAPI height transition on minimize');
+    assert.equal(longBlock.animCalls[1].frames[0].height, '480px');
+    assert.equal(longBlock.animCalls[1].frames[1].height, '180px');
+    longBlock.animCalls[1].onfinish();
+
+    // Direct-header fallback (no .buttons wrapper) stamps data-gopt-code-header-inline="1"
+    const direct = mkCodeBlock(8, true);
+    const directTurn = mkNode('div');
+    directTurn.querySelectorAll = (s) => (s.startsWith('code-block') ? [direct.cb] : []);
+    assert.equal(Collapse.syncCodeBlocks([directTurn]), 1);
+    assert.equal(direct.header.attrs['data-gopt-code-header-inline'], '1', 'stamps header when Copy sits directly inside header');
+    assert.equal(direct.header.children[direct.header.children.length - 1].className, 'gopt-code-toggle-btn');
+
+    // Manually opening a collapsed Past Chat via expandTurn runs syncCodeBlocks via applyAll()
+    const col = mkCodeBlock(10);
+    const pastTurn = mkNode('div');
+    pastTurn.id = 'past-turn-1';
+    pastTurn.querySelectorAll = (s) => (s.startsWith('code-block') ? [col.cb] : []);
+    const activeTurn = mkNode('div');
+    activeTurn.id = 'active-turn-1';
+    // With openPastChats: 0, pastTurn collapses (skipped by syncCodeBlocks), activeTurn stays open
+    Collapse.sync([pastTurn, activeTurn], { autoCollapse: true, openPastChats: 0 });
+    assert.equal(col.cb.attrs['data-gopt-code-collapsed'], undefined, 'collapsed pastTurn code-block deferred');
+    Collapse.expandTurn(pastTurn);
+    assert.equal(col.cb.attrs['data-gopt-code-collapsed'], '1', 'expandTurn immediately initializes & minimizes code-block');
+    assert.equal(col.actionsHost.children[1].className, 'gopt-code-toggle-btn');
+    Collapse.reset();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.GeminiOptSelectors = prevSel;
+  }
+});
+
+check('followup #3 & #4: thoughts-header pinned left, frame-1 fullwidth promote & loading align-items', () => {
+  assert.ok(overlay.includes('[data-gopt-code-header-inline="1"] > :first-child'), 'direct-header inline pairing CSS present');
+  const earlyCss = read('src', 'content', 'early-perf.css');
+  const avatarRule = earlyCss.match(/bard-avatar, \.avatar-gutter[\s\S]*?\n\}/);
+  assert.ok(avatarRule && !avatarRule[0].includes('margin-right: auto'), 'bard-avatar/loading rule must not push siblings right');
+  assert.ok(/\.thoughts-header, \.response-container-header[\s\S]*?width:\s*auto !important;[\s\S]*?justify-content:\s*flex-start !important;[\s\S]*?align-self:\s*flex-start !important;/.test(earlyCss), 'thoughts-header stays compact and left-aligned');
+  const thoughtsHeaderRule = earlyCss.match(/\/\* Keep thinking\/response horizontal header rows[\s\S]*?\n\}/);
+  assert.ok(thoughtsHeaderRule && !thoughtsHeaderRule[0].includes('margin-right: auto'), 'thoughts-header must not use margin-right: auto');
+  assert.ok(/\.thoughts-header, \.response-container-header[\s\S]*?> \*[\s\S]*?width:\s*auto !important;[\s\S]*?flex:\s*0 1 auto !important;/.test(earlyCss), 'header children never stretch to 100%');
+  assert.ok(/align-items:\s*flex-start !important;\s*\n\s*justify-items:\s*start !important;/.test(earlyCss), 'response/pending containers start left-aligned horizontally from frame 1');
+  assert.ok(/bard-avatar, \.avatar-gutter/.test(earlyCss), 'avatar/loading wrappers left-aligned');
+
+  const mainSrc = read('src', 'content', 'main.js');
+  assert.ok(/state\.turnCount === 0 && state\.chatRoot && state\.chatRoot\.isConnected[\s\S]*?quickTurns\.length > 0[\s\S]*?applyTextOpt\(\)/.test(mainSrc), 'onMutations promotes full-width synchronously on 0 -> >0 mount');
+  const checkRouteFn = mainSrc.slice(mainSrc.indexOf('function checkRoute()'), mainSrc.indexOf('function watchNavigation()'));
+  assert.ok(!checkRouteFn.includes('applyTextOpt()'), 'checkRoute does not strip gopt-text-fullwidth before attachToChat');
+  assert.ok(/if \(!found\)\s*\{\s*\n\s*state\.chatRoot = null;\s*\n\s*state\.turnCount = 0;\s*\n\s*applyTextOpt\(\);/.test(mainSrc), 'attachToChat drops fullwidth only when !found');
 });
 
 // ---------- syntax ----------
