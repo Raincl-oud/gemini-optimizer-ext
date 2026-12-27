@@ -1,8 +1,33 @@
 # Version Tracker
 
-Current: **1.33.38**
+Current: **1.37.52**
 
 ## History
+- 2026-12-27 | **1.37.52** (from 1.37.50) | `+0M +0m +2f` | Add adaptive Strip Navigator right buffer, 1.5x size with 2x bar thickness, and single-bar hover
+  - `fix`: Add adaptive right buffer to Strip Navigator that disables automatically when content width is tight
+  - `fix`: Scale Strip Navigator up 1.5x with 2x thicker bars and single-bar hover highlight
+- 2026-12-27 | **1.37.50** (from 1.37.48) | `+0M +0m +2f` | Match code-block toggle icon weight to native buttons and color folder vertical guide lines
+  - `fix`: Increase code-block toggle icon size and stroke weight to match native header buttons
+  - `fix`: Tint folder vertical guide line using the selected preset or custom folder color
+- 2026-12-27 | **1.37.48** (from 1.36.48) | `+0M +1m +0f` | Add >5-line threshold, line 6-8 gradual fade preview, and smooth WAAPI animation for code blocks
+  - `minor`: Auto-minimize code blocks only above 5 lines with a line 6-to-8 gradual fade preview and smooth interruptible expand/collapse animation
+- 2026-12-27 | **1.36.48** (from 1.36.47) | `+0M +0m +1f` | Fix auto-minimized code-block hiding header wrapper
+  - `fix`: Prevent minimized code blocks from hiding their header wrapper container
+- 2026-12-27 | **1.36.47** (from 1.35.44) | `+0M +1m +3f` | Fix code-block icon font ligatures, add auto-minimized code blocks with toggle button, fix thinking header alignment and initial center flash
+  - `minor`: Auto-minimize Gemini code blocks by default with a Maximize/Minimize toggle button next to the Copy button
+  - `fix`: Exclude Material and Google Symbols icon elements from code-block and table font overrides and expand code-block width
+  - `fix`: Keep Gemini thinking and response headers pinned left without stretching horizontal flex-row siblings
+  - `fix`: Eliminate center-to-left flash on initial loading state by preserving full-width activation across route transitions and first-turn mounts
+- 2026-12-27 | **1.35.44** (from 1.33.40) | `+0M +2m +4f` | Fix LaTeX streaming lag, stuck generation, empty prompts, thinking layout, folder convo editing, and 3-bar token meter
+  - `minor`: Display dedicated responsive progress bars for Context, 5h, and Weekly usage in the bottom token bar
+  - `minor`: Add conversation options menu button on folder chat rows to access native Rename, Pin, Share, and Delete actions with live title and delete sync
+  - `fix`: Eliminate streaming lag on long and heavy-LaTeX responses via mid-stream KaTeX detection, shallow CSS selectors, width-only observers, and throttled updates
+  - `fix`: Prevent stuck generation states by removing sticky streaming heuristics, adding a stale-stream watchdog, clearing post-boot prewrap, using appendChild, and recovering detached chat scrollers
+  - `fix`: Fix (Empty prompt) on collapsed turn bars with non-poisoning cache, hydration retries, and file/media attachment labels
+  - `fix`: Align and widen Gemini thinking, loading, and agent containers to match output text and remove excess vertical gap below user prompts
+- 2026-11-26 | **1.33.40** (from 1.33.38) | `+0M +0m +2f` | Stop spurious /usage syncs on tab and conversation switches
+  - `fix`: Gate automatic /usage response sync on visible Stop button or explicit user submit/regenerate intent
+  - `fix`: Add 30-minute session cooldown and already-synced check for initial /usage sync
 - 2026-11-25 | **1.33.38** (from 1.32.36) | `+0M +1m +2f` | Fix convo-switch spurious /usage sync, trim New Folder composer colors, and add 1-command PowerShell installer
   - `minor`: Add 1-command Windows PowerShell installer and updater (install.ps1) with clipboard path copy and updated README instructions
   - `fix`: Prevent spurious /usage background sync and provisional reset triggers when switching conversations or hydrating existing chats

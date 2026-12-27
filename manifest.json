@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Web Optimizer",
-  "version": "1.33.38",
+  "version": "1.37.52",
   "description": "Wrap long chats, navigate faster, customize typography, and hide source clutter on Gemini Web.",
   "permissions": ["storage", "tabs"],
   "host_permissions": ["https://gemini.google.com/*"],
