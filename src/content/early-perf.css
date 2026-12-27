@@ -11,13 +11,15 @@
 /* The newest turn (and any streaming turn) must never be skipped. */
 .conversation-container:last-child,
 [data-gopt-turn]:last-child,
+.gopt-turn-latest,
 .gopt-turn-streaming {
   content-visibility: visible;
 }
 
 /* Make Gemini LR26 inline custom elements block-level when turn is NOT collapsed. */
 html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
-  response-container, model-response-content, structured-content-container, message-content, user-query-content
+  response-container, model-response-content, structured-content-container, message-content, user-query-content,
+  model-thoughts, pending-request, tool-response, extension-response, code-block
 ) {
   display: block !important;
   width: 100% !important;
@@ -72,13 +74,25 @@ html.gopt-text-fullwidth :is(
   justify-items: stretch !important;
 }
 
-/* Exact LR26 response & query wrapper chain inside .conversation-container. */
+/* User prompt keeps natural height (flex: 0 0 auto) so it never pushes thinking/loading states halfway down the viewport. */
+html.gopt-text-fullwidth :is(
+  user-query, user-query > div, user-query-content, .user-query-container, .query-content
+) {
+  width: 100% !important;
+  max-width: 100% !important;
+  flex: 0 0 auto !important;
+  min-width: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  margin-inline: 0 !important;
+}
+
+/* Exact LR26 response wrapper chain inside .conversation-container. */
 html.gopt-text-fullwidth :is(
   model-response, model-response > div, div.response-container, .response-container-with-gpi,
   div.presented-response-container, div.response-container-content, div.response-content,
   model-response-content, structured-content-container, structured-content-container > div.container,
-  message-content, div.markdown.markdown-main-panel,
-  user-query, user-query > div, user-query-content, .user-query-container, .query-content
+  message-content, div.markdown.markdown-main-panel
 ) {
   width: 100% !important;
   max-width: 100% !important;
@@ -91,17 +105,96 @@ html.gopt-text-fullwidth :is(
 }
 
 html.gopt-text-fullwidth :is(
-  div.presented-response-container, div.response-container-content, div.response-content,
+  div.response-container, div.presented-response-container, div.response-container-content, div.response-content,
   model-response-content, structured-content-container, structured-content-container > div.container,
-  message-content, div.markdown.markdown-main-panel
+  message-content, div.markdown.markdown-main-panel,
+  model-thoughts, .thoughts-container, .thoughts-wrapper, .thoughts-content
 ) {
   padding-left: 0 !important;
   padding-right: 0 !important;
   padding-inline: 0 !important;
 }
 
-html.gopt-text-fullwidth :is(div.response-container, div.presented-response-container) {
+html.gopt-text-fullwidth :is(
+  .conversation-container:not(.gopt-turn-collapsed),
+  [data-gopt-turn]:not(.gopt-turn-collapsed),
+  model-response, response-container, div.response-container,
+  div.presented-response-container, div.response-container-content,
+  div.response-content, model-response-content, pending-request
+) {
   justify-content: flex-start !important;
+  align-content: flex-start !important;
+}
+html.gopt-text-fullwidth :is(
+  model-response, response-container, div.response-container,
+  div.presented-response-container, div.response-container-content,
+  div.response-content, model-response-content, pending-request
+) {
+  align-items: flex-start !important;
+  justify-items: start !important;
+}
+html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
+  bard-avatar, .avatar-gutter, :is(div, section):is([class*="loading" i], [class*="pending" i])
+) {
+  margin-left: 0 !important;
+  align-self: flex-start !important;
+}
+
+/* Align explicit vertical thinking, loading, tool, agent & code-block containers to full width & left edge of .markdown. */
+html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
+  model-thoughts, .thoughts-container, .thoughts-wrapper, .thoughts-content, .thought-content, .thoughts-body,
+  pending-request, tool-response, extension-response, code-block,
+  code-block > .code-block,
+  :is(div, section, article, aside):is([class*="thoughts-content" i], [class*="thought-content" i], [class*="thoughts-body" i], [class*="step-list" i], [class*="steps-container" i])
+) {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  margin-inline: 0 !important;
+  align-self: stretch !important;
+}
+
+/* Keep thinking/response horizontal header rows compact & pinned to the left edge next to the sparkle icon. */
+html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
+  .thoughts-header, .response-container-header,
+  :is(div, header):is([class*="thoughts-header" i], [class*="thinking-header" i])
+) {
+  width: auto !important;
+  max-width: 100% !important;
+  justify-content: flex-start !important;
+  align-items: center !important;
+  margin-left: 0 !important;
+  align-self: flex-start !important;
+}
+html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
+  .thoughts-header, .response-container-header,
+  :is(div, header):is([class*="thoughts-header" i], [class*="thinking-header" i])
+) > * {
+  width: auto !important;
+  flex: 0 1 auto !important;
+}
+
+/* Generic 1-level wrappers: remove max-width caps & auto-centering only (never force width: 100% on flex-row siblings). */
+html.gopt-text-fullwidth :is(.conversation-container, [data-gopt-turn]):not(.gopt-turn-collapsed) :is(
+  model-response, response-container, div.response-container,
+  div.presented-response-container, div.response-container-content,
+  div.response-content, model-response-content,
+  model-thoughts, .thoughts-container, .thoughts-wrapper,
+  pending-request, tool-response, extension-response
+) > :not(button):not([role="button"]):not(a):not(span):not(img):not(svg):not(mat-icon):not(mat-spinner):not(mat-progress-spinner):not([role="progressbar"]):not([class*="spinner" i]):not([class*="icon" i]):not([class*="logo" i]):not(lottie-animation):not(bard-avatar):not(.avatar):not([class*="avatar" i]):not(.thoughts-header):not(.response-container-header):not([class*="header" i]):not(message-actions):not(.response-footer):not(immersive-panel):not([data-test-id*="canvas" i]):not([data-gopt-owned]):not(.katex):not(.katex-display):not(pre):not(code-block):not(table) {
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  margin-inline: 0 !important;
+}
+
+html.gopt-text-fullwidth :is(model-thoughts, .thoughts-container, .thoughts-wrapper, pending-request) {
+  margin-top: 0 !important;
+  padding-top: 0 !important;
 }
 
 /* Clear LR26 markdown prose width limits without touching code/tables/buttons/media. */
@@ -115,27 +208,15 @@ html.gopt-text-fullwidth :is(model-response, .markdown, .markdown-main-panel)
   margin-inline: 0 !important;
 }
 
-/* Intermediate block wrappers inside chat-history & composer: allow full width without overriding turn/composer width or centering. */
+/* Shallow structural wrappers between chat-history/composer and turns/inputs (zero deep :has() or .katex traversal). */
 html.gopt-text-fullwidth :is(
-  infinite-scroller.chat-history, #chat-history, [data-test-id="chat-history-container"], main .chat-history,
-  input-area-v2, .input-area-container, .bottom-container
-) :is(div, section):not([role="button"]):not(.gopt-recollapse-btn):not(.gopt-collapsed-bar):not(.conversation-container, [data-gopt-turn], .input-area-container, .bottom-container):not(:is(
-  pre, code, code-block, table, button, img, svg, immersive-panel, [data-test-id*="canvas" i],
-  .markdown, .katex, .math-block, .math-inline
-) *) {
+  infinite-scroller.chat-history, #chat-history, [data-test-id="chat-history-container"], main .chat-history
+) > :is(div, section):not(.conversation-container):not([data-gopt-turn]):not([role="button"]):not([data-gopt-owned]),
+html.gopt-text-fullwidth :is(
+  infinite-scroller.chat-history, #chat-history, [data-test-id="chat-history-container"], main .chat-history
+) > :is(div, section) > :is(div, section):not(.conversation-container):not([data-gopt-turn]):not([role="button"]):not([data-gopt-owned]),
+html.gopt-text-fullwidth :is(input-area-v2, .input-area-container, .bottom-container) > :is(div, section):not([role="button"]):not([data-gopt-owned]) {
   max-width: 100% !important;
-}
-
-html.gopt-text-fullwidth :is(
-  infinite-scroller.chat-history, #chat-history, [data-test-id="chat-history-container"], main .chat-history,
-  input-area-v2, .input-area-container, .bottom-container
-) :is(div, section):has(> :is(
-  .conversation-container, [data-gopt-turn], user-query, model-response,
-  message-content, .markdown, .markdown-main-panel, rich-textarea, .text-input-field
-)):not([role="button"]):not(.conversation-container, [data-gopt-turn], .input-area-container, .bottom-container):not(:is(
-  pre, code, code-block, table, button, img, svg, immersive-panel, [data-test-id*="canvas" i],
-  .markdown, .katex, .math-block, .math-inline
-) *) {
   margin-left: 0 !important;
   margin-right: 0 !important;
 }
@@ -190,6 +271,14 @@ html.gopt-lite-latex .katex-mathml {
   display: none !important;
 }
 
+html.gopt-latex-heavy .gopt-turn-streaming .katex-mathml {
+  display: none !important;
+}
+
+.gopt-turn-streaming :is(.katex-display, .math-block, math-block) {
+  contain: layout style;
+}
+
 /* Pause pointer hit-testing inside response content while scrolling (keeps bar & recollapse clickable). */
 [data-gopt-scrolling="1"] :is(.markdown, .markdown-main-panel) {
   pointer-events: none !important;
@@ -202,6 +291,7 @@ html.gopt-lite-latex .katex-mathml {
     user-query, user-query-content, .user-query-container, .query-content,
     model-response, response-container, div.response-container, div.presented-response-container,
     div.response-container-content, div.response-content, model-response-content,
+    model-thoughts, .thoughts-container, pending-request, tool-response, extension-response,
     structured-content-container, div.container, message-content, model-response-text,
     .markdown, .markdown-main-panel,
     input-container, input-area-v2, .input-area-container, .bottom-container, .text-input-field, rich-textarea

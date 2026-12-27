@@ -14,11 +14,30 @@
     turn: ['.conversation-container', '[data-test-id="conversation-turn"]',
       'div:has(> user-query):has(> model-response)'],
     userQuery: ['user-query'],
-    userText: ['.query-text', '.query-text-line', '[data-test-id="user-query-text"]', 'user-query-content'],
+    userText: ['.query-text', '.query-text-line', '[data-test-id="user-query-text"]',
+      '.user-query-bubble-with-background', 'user-query-content'],
     modelResponse: ['model-response'],
-    streamingHint: ['model-response [aria-busy="true"]', 'model-response .is-loading', 'pending-request',
-      'model-response:not(:has(message-actions))'],
-    stopButton: ['button[aria-label*="Stop" i]', 'button[aria-label*="Hentikan" i]', 'button.stop'],
+    streamingHint: [
+      'model-response [aria-busy="true"]',
+      'model-response .is-loading',
+      'model-response.is-loading',
+      'pending-request',
+      'model-response .response-container.loading'
+    ],
+    stopButton: [
+      'input-area-v2 button[aria-label*="Stop" i]',
+      '.input-area-container button[aria-label*="Stop" i]',
+      '.bottom-container button[aria-label*="Stop" i]',
+      'input-area-v2 button[aria-label*="Hentikan" i]',
+      '.input-area-container button[aria-label*="Hentikan" i]',
+      '.bottom-container button[aria-label*="Hentikan" i]',
+      'input-area-v2 button.stop',
+      '.input-area-container button.stop',
+      'button.send-button.stop',
+      'button[data-test-id="stop-button"]',
+      'button[aria-label="Stop response" i]',
+      'button[aria-label="Hentikan respons" i]'
+    ],
     mainArea: ['main', 'chat-window', '.chat-container'],
     sidenav: ['bard-sidenav', 'side-navigation-v2', 'mat-sidenav', 'nav[role="navigation"]'],
     sidenavHistoryContainer: ['div.sidenav-with-history-container', '.sidenav-with-history-container'],
@@ -35,6 +54,15 @@
       'side-navigation-content a[href*="/app/"]'],
     sidenavConvTitle: ['.conversation-title', '[data-test-id="conversation-title"]', '.title',
       '.mat-mdc-list-item-title'],
+    sidenavConvMenuBtn: [
+      'button[data-test-id="actions-menu-button"]',
+      'button[aria-haspopup="menu"]',
+      '.conversation-actions-container button',
+      'button[aria-label*="More" i]',
+      'button[aria-label*="Options" i]',
+      'button[aria-label*="Opsi" i]',
+      'button[aria-label*="Lainnya" i]'
+    ],
     composerAnchor: ['input-area-v2', '.input-area-container', '.bottom-container', 'main form', 'rich-textarea'],
     composerInput: ['rich-textarea [contenteditable="true"]', '.text-input-field [contenteditable="true"]',
       'rich-textarea textarea', '.ql-editor[contenteditable="true"]', 'div[role="textbox"][contenteditable="true"]'],
@@ -64,7 +92,11 @@
       'immersive-entry-chip', 'tool-response', 'extension-response', '[data-test-id*="drive" i] .card',
       'gmail-card', 'drive-card', '[class*="attachment"]', 'code-block', 'pre', 'table',
       'user-query', '.katex', '.katex-display', '.katex-html', '.katex-mathml',
-      '.math-inline', '.math-block', 'math-inline', 'math-block']
+      '.math-inline', '.math-block', 'math-inline', 'math-block'],
+
+    codeBlock: ['code-block'],
+    codeBlockHeader: ['.code-block-decoration', '.code-block-header', '[class*="code-block-decoration"]'],
+    codeBlockActions: ['.buttons', '.code-block-actions', '.actions', '.header-actions']
   });
 
   const PROSE_SEL = '.markdown p, .markdown li, .markdown td, .markdown h1, .markdown h2, .markdown h3, .markdown blockquote';
@@ -187,13 +219,14 @@
     return false;
   }
 
-  function ownTextOf(el) {
+  function ownTextOf(el, extraStripSel) {
     if (!el) return '';
     if (typeof el.cloneNode !== 'function') return el.textContent || '';
     const clone = el.cloneNode(true);
     if (clone && clone.querySelectorAll) {
+      const strip = extraStripSel ? (STRIP_OWNED_SEL + ',' + extraStripSel) : STRIP_OWNED_SEL;
       try {
-        for (const n of clone.querySelectorAll(STRIP_OWNED_SEL)) {
+        for (const n of clone.querySelectorAll(strip)) {
           if (n && typeof n.remove === 'function') n.remove();
         }
       } catch (_) { /* ignore */ }
@@ -221,10 +254,38 @@
     return txt;
   }
 
+  const ATTACHMENT_SEL = [
+    '[data-test-id*="file" i]',
+    '[class*="file-name" i]',
+    '[class*="attachment" i]',
+    'user-query-file-preview',
+    'file-preview'
+  ];
+
+  function getAttachmentFallback(scope) {
+    if (!scope || !scope.querySelector) return '';
+    const fileEl = queryFirst(scope, ATTACHMENT_SEL);
+    if (fileEl) {
+      const fname = cleanText(ownTextOf(fileEl, 'button,mat-icon,svg'));
+      if (fname && fname.length <= 60) return '[File: ' + fname + ']';
+      return '(File attachment)';
+    }
+    let mediaEl = null;
+    try {
+      mediaEl = scope.querySelector('img:not([data-gopt-owned] *):not([class*="avatar" i]), video');
+    } catch (_) { mediaEl = null; }
+    if (mediaEl) {
+      const tag = mediaEl.tagName ? String(mediaEl.tagName).toUpperCase() : '';
+      return tag === 'VIDEO' ? '(Media prompt)' : '(Image prompt)';
+    }
+    return '';
+  }
+
   function getPromptText(turnEl, maxLen) {
     const max = maxLen > 0 ? maxLen : 280;
     if (!turnEl) return EMPTY_PROMPT;
-    const q = queryFirst(turnEl, SEL.userQuery) || turnEl;
+    const realUq = queryFirst(turnEl, SEL.userQuery);
+    const q = realUq || turnEl;
     let raw = '';
     if (q.querySelectorAll) {
       let lines = [];
@@ -239,11 +300,24 @@
         raw = parts.join(' ');
       }
     }
-    if (!raw) {
-      const node = queryFirst(q, SEL.userText) || q;
-      raw = ownTextOf(node);
+    let txt = raw ? dedupePromptText(raw) : '';
+    if (!txt) {
+      const candidates = queryAll(q, SEL.userText);
+      for (const cand of candidates) {
+        const t = dedupePromptText(ownTextOf(cand, 'button,mat-icon,svg'));
+        if (t) { txt = t; break; }
+      }
     }
-    const txt = dedupePromptText(raw);
+    if (!txt) {
+      const extraStrip = realUq ? 'button,mat-icon,svg' : 'model-response,button,mat-icon,svg';
+      txt = dedupePromptText(ownTextOf(realUq || turnEl, extraStrip));
+    }
+    if (!txt && realUq) {
+      txt = getAttachmentFallback(realUq);
+    } else if (!txt && turnEl.querySelector) {
+      const hasModel = queryFirst(turnEl, SEL.modelResponse);
+      if (!hasModel) txt = getAttachmentFallback(turnEl);
+    }
     if (!txt) return EMPTY_PROMPT;
     return txt.length > max ? txt.slice(0, max - 1).trimEnd() + '\u2026' : txt;
   }
@@ -254,11 +328,15 @@
     return true;
   }
 
+  function hasVisibleStopButton(doc) {
+    const d = doc || root.document;
+    return d ? queryAll(d, SEL.stopButton).some(isVisible) : false;
+  }
+
   function isTurnStreaming(turnEl, isLast, doc) {
     if (!isLast || !turnEl) return false;
     const d = doc || root.document;
-    const stop = d ? queryAll(d, SEL.stopButton).some(isVisible) : false;
-    if (stop) return true;
+    if (hasVisibleStopButton(d)) return true;
     return queryFirst(turnEl, SEL.streamingHint) !== null;
   }
 
@@ -539,12 +617,67 @@
     return out;
   }
 
+  function isOwnedElem(el) {
+    if (!el) return false;
+    if (el.hasAttribute && el.hasAttribute('data-gopt-owned')) return true;
+    if (el.closest) {
+      try { return el.closest('[data-gopt-owned]') !== null; } catch (_) { return false; }
+    }
+    return false;
+  }
+
+  function findMenuBtnInScope(scope) {
+    if (!scope || !scope.querySelectorAll) return null;
+    for (const sel of SEL.sidenavConvMenuBtn) {
+      let found;
+      try { found = Array.from(scope.querySelectorAll(sel)); } catch (_) { continue; }
+      for (const btn of found) {
+        if (btn && !isOwnedElem(btn)) return btn;
+      }
+    }
+    let buttons = [];
+    try { buttons = Array.from(scope.querySelectorAll('button')); } catch (_) { buttons = []; }
+    for (const btn of buttons) {
+      if (!btn || isOwnedElem(btn)) continue;
+      const txt = (btn.textContent || '').toLowerCase();
+      if (txt.includes('more_vert') || txt.includes('more_horiz')) return btn;
+    }
+    return null;
+  }
+
+  function findConvMenuButton(itemEl) {
+    if (!itemEl) return null;
+    const direct = findMenuBtnInScope(itemEl);
+    if (direct) return direct;
+    // Gemini LR26 may place `.conversation-actions-container` as a sibling inside `.conversation-items-container`.
+    const rowContainer = itemEl.closest && (function () {
+      try { return itemEl.closest('.conversation-items-container, [data-test-id="conversation-item"]'); } catch (_) { return null; }
+    })();
+    if (rowContainer && rowContainer !== itemEl) {
+      const sibling = findMenuBtnInScope(rowContainer);
+      if (sibling) return sibling;
+    }
+    const parent = itemEl.parentElement;
+    if (parent && parent.querySelectorAll) {
+      let convCount = 0;
+      try {
+        convCount = parent.querySelectorAll('gem-nav-list-item[data-test-id="conversation"], [data-test-id="conversation"][data-conversation-id], [data-conversation-id], a[href*="/app/"]').length;
+      } catch (_) { convCount = 0; }
+      if (convCount <= 1) {
+        const parentBtn = findMenuBtnInScope(parent);
+        if (parentBtn) return parentBtn;
+      }
+    }
+    return null;
+  }
+
   return Object.freeze({
-    SEL, queryFirst, queryAll, findChatScroller, findMainArea, findComposerAnchor,
-    findComposerInput, findDisclaimer, isVisible,
+    SEL, EMPTY_PROMPT, queryFirst, queryAll, findChatScroller, findMainArea, findComposerAnchor,
+    findComposerInput, findDisclaimer, isVisible, hasVisibleStopButton,
     getTurns, getTurnId, dedupePromptText, getPromptText,
     isTurnStreaming, detectTheme, isProtected, hasProtectedDescendant, tagDynamicAttributionNodes,
     normalizeConvId, extractConvIdFromUrl, extractConvIdFromItem, extractConvTitle,
-    findSidenavScroller, findNotebookSection, findChatsSection, findSidenavConvItems
+    findSidenavScroller, findNotebookSection, findChatsSection, findSidenavConvItems,
+    findConvMenuButton
   });
 });

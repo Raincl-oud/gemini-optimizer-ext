@@ -130,6 +130,11 @@
     return cfg;
   }
 
+  function clearPrewrap(doc) {
+    const d = doc || root.document;
+    if (d && d.documentElement) toggleClass(d.documentElement, 'gopt-prewrap', false);
+  }
+
   function endColdLoad(doc, win) {
     const w = win || coldWin || root;
     if (coldTimer && w && typeof w.clearTimeout === 'function') {
@@ -174,6 +179,6 @@
     EARLY_STORAGE_KEY, PREWRAP_STYLE_ID, COLD_LOAD_CAP_MS, DEFAULT_EARLY,
     parseEarlyMirror, readEarlyMirror, writeEarlyMirror,
     buildPrewrapCss, shouldUseImmediateRefresh,
-    applyPrewrap, startColdLoad, endColdLoad
+    applyPrewrap, clearPrewrap, startColdLoad, endColdLoad
   });
 });

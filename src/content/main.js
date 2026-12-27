@@ -18,8 +18,14 @@
 
   const DEBOUNCE_MS = 150;
   const MAX_WAIT_MS = 600;
-  const HEAVY_DEBOUNCE_MS = 500;
-  const HEAVY_MAX_WAIT_MS = 900;
+  const STREAM_DEBOUNCE_MS = 380;
+  const STREAM_MAX_WAIT_MS = 950;
+  const HEAVY_DEBOUNCE_MS = 700;
+  const HEAVY_MAX_WAIT_MS = 1500;
+  const TOKEN_STREAM_THROTTLE_MS = 1500;
+  const HEAVY_TOKEN_STREAM_THROTTLE_MS = 2500;
+  const LATEX_CHECK_MS = 1200;
+  const STREAM_STALE_MS = 12000;
   const WAIT_CHAT_MS = 30000;
   const ROUTE_POLL_MS = 700;
   const COLD_LOAD_MS = 500;
@@ -40,6 +46,7 @@
     scrollBtnTrackUntil: 0,
     scrollBtnRo: null,
     scrollBtnRoTargets: [],
+    scrollBtnRoRects: new WeakMap(),
     scrollBtnPosDirty: true,
     scrollBtnVisible: false,
     widthAnimTimer: 0,
@@ -61,7 +68,13 @@
     href: location.href,
     turnCount: 0,
     streaming: false,
+    streamTurnEl: null,
+    streamSigLen: 0,
+    streamLastChangeAt: 0,
     latexHeavy: false,
+    lastLatexCheckAt: 0,
+    lastTextOptKey: '',
+    reattachBound: false,
     scrolling: false,
     scrollShieldEl: null,
     scrollIdleTimer: 0,
@@ -77,18 +90,22 @@
     try { return window.localStorage || null; } catch (_) { return null; }
   }
 
-  function syncEarlyMirror() {
+  function syncEarlyMirror(applyPrewrapNow) {
     if (!Early) return;
     Early.writeEarlyMirror(state.settings, safeLocalStorage());
-    Early.applyPrewrap(document, state.settings);
+    if (applyPrewrapNow) Early.applyPrewrap(document, state.settings);
   }
 
   function finishColdLoadWindow() {
     clearTimeout(state.coldSettleTimer);
     state.coldSettleTimer = 0;
     state.coldLoading = false;
-    if (Early) Early.endColdLoad(document, window);
-    else toggle('gopt-cold-loading', false);
+    if (Early) {
+      Early.endColdLoad(document, window);
+      if (Early.clearPrewrap) Early.clearPrewrap(document);
+    } else {
+      toggle('gopt-cold-loading', false);
+    }
   }
 
   function beginColdLoadWindow(ms) {
@@ -169,10 +186,13 @@
   }
 
   function applyTextOpt() {
-    state.scrollBtnPosDirty = true;
     const t = state.settings.textOpt || Settings.DEFAULT_TEXT_OPT;
     const fullActive = t.fullWidth !== false && state.turnCount > 0;
     const cw = t.contentWidth !== undefined && t.contentWidth !== null ? t.contentWidth : 100;
+    const key = [fullActive, cw, t.fontFamily, t.fontSize, t.lineHeight, t.paragraphGap, t.letterSpacing].join('|');
+    if (key === state.lastTextOptKey) return;
+    state.lastTextOptKey = key;
+    state.scrollBtnPosDirty = true;
     setRootVar('gopt-text-fullwidth', fullActive, '--gopt-content-width', cw + '%');
     toggle('gopt-font-sans', t.fontFamily === 'sans');
     toggle('gopt-font-serif', t.fontFamily === 'serif');
@@ -375,15 +395,29 @@
       if (state.scrollEl) state.scrollEl.addEventListener('scroll', scheduleScrollBtnUpdate, { passive: true });
     }
     if (typeof ResizeObserver === 'function') {
+      const composerAnchor = Selectors.findComposerAnchor(document);
       if (!state.scrollBtnRo) {
-        state.scrollBtnRo = new ResizeObserver(function () {
+        state.scrollBtnRo = new ResizeObserver(function (entries) {
+          let changed = false;
+          const curComposer = Selectors.findComposerAnchor(document);
+          for (const entry of entries || []) {
+            const rect = entry && entry.contentRect;
+            const w = Math.round(rect ? rect.width : 0);
+            const h = Math.round(rect ? rect.height : 0);
+            const sig = entry.target === curComposer ? (w + '|' + h) : String(w);
+            if (state.scrollBtnRoRects.get(entry.target) !== sig) {
+              state.scrollBtnRoRects.set(entry.target, sig);
+              changed = true;
+            }
+          }
+          if (!changed) return;
           state.scrollBtnPosDirty = true;
-          startScrollBtnTrack(360);
+          scheduleScrollBtnUpdate();
         });
       }
       const next = [
         sc,
-        Selectors.findComposerAnchor(document),
+        composerAnchor,
         Selectors.queryFirst(document, Selectors.SEL.mainArea),
         Selectors.queryFirst(document, Selectors.SEL.sidenav)
       ].filter(Boolean);
@@ -423,16 +457,47 @@
     }
     const lastIdx = turns.length - 1;
     const wasStreaming = state.streaming;
-    state.streaming = lastIdx >= 0 && Selectors.isTurnStreaming(turns[lastIdx], true, document);
-    if (!state.scrolling && (turns.length !== prevTurnCount || state.forceTagAll || !state.streaming)) {
-      const katexCount = state.chatRoot.querySelectorAll ? state.chatRoot.querySelectorAll('.katex').length : 0;
-      state.latexHeavy = katexCount >= LATEX_HEAVY_THRESHOLD;
-      toggle('gopt-latex-heavy', state.latexHeavy);
+    const now = Date.now();
+    let rawStreaming = lastIdx >= 0 && Selectors.isTurnStreaming(turns[lastIdx], true, document);
+    if (rawStreaming) {
+      const turnEl = turns[lastIdx];
+      const sigLen = (turnEl.textContent || '').length;
+      const hasStop = !!(Selectors.hasVisibleStopButton && Selectors.hasVisibleStopButton(document));
+      if (turnEl !== state.streamTurnEl || sigLen !== state.streamSigLen || hasStop) {
+        state.streamTurnEl = turnEl;
+        state.streamSigLen = sigLen;
+        state.streamLastChangeAt = now;
+      } else if (now - state.streamLastChangeAt >= STREAM_STALE_MS) {
+        rawStreaming = false;
+      }
+    } else {
+      state.streamTurnEl = null;
+      state.streamSigLen = 0;
+      state.streamLastChangeAt = 0;
+    }
+    state.streaming = rawStreaming;
+    if (!state.scrolling) {
+      if (turns.length !== prevTurnCount || state.forceTagAll || !state.streaming) {
+        const katexCount = state.chatRoot.querySelectorAll ? state.chatRoot.querySelectorAll('.katex').length : 0;
+        state.latexHeavy = katexCount >= LATEX_HEAVY_THRESHOLD;
+        state.lastLatexCheckAt = now;
+        toggle('gopt-latex-heavy', state.latexHeavy);
+      } else if (state.streaming && !state.latexHeavy && lastIdx >= 0 && (now - state.lastLatexCheckAt >= LATEX_CHECK_MS)) {
+        state.lastLatexCheckAt = now;
+        const turnKatex = turns[lastIdx].querySelectorAll ? turns[lastIdx].querySelectorAll('.katex').length : 0;
+        if (turnKatex >= LATEX_HEAVY_THRESHOLD) {
+          state.latexHeavy = true;
+          toggle('gopt-latex-heavy', true);
+        }
+      }
     }
     if (state.streaming) {
       state.streamWatchTimer = setTimeout(refresh, state.latexHeavy ? HEAVY_STREAM_WATCH_MS : STREAM_WATCH_MS);
     }
     const states = Collapse.sync(turns, state.settings, { streamingIndex: state.streaming ? lastIdx : -1 });
+    if (turns.length > 0 && !state.coldLoading && Early && Early.clearPrewrap) {
+      Early.clearPrewrap(document);
+    }
     Navigator.update(turns, states);
     if (TokenTracker) {
       const tokenArgs = {
@@ -442,8 +507,11 @@
         url: location.href,
         doc: document
       };
-      const now = Date.now();
-      if (state.scrolling && !wasEmpty && !(wasStreaming && !state.streaming) && (now - state.lastTokenUpdateAt < 500)) {
+      const edgeFinished = wasStreaming && !state.streaming;
+      const streamThrottleMs = state.latexHeavy ? HEAVY_TOKEN_STREAM_THROTTLE_MS : TOKEN_STREAM_THROTTLE_MS;
+      const deferForScroll = state.scrolling && (now - state.lastTokenUpdateAt < 500);
+      const deferForStream = state.streaming && (now - state.lastTokenUpdateAt < streamThrottleMs);
+      if (!wasEmpty && !edgeFinished && (deferForScroll || deferForStream)) {
         state.pendingTokenArgs = tokenArgs;
       } else {
         state.pendingTokenArgs = null;
@@ -458,11 +526,11 @@
         ? turns.filter(function (_t, i) { return !(state.streaming && i === lastIdx); })
         : turns.filter(function (t, i) {
             if (state.streaming && i === lastIdx) return false;
-            return !state.seenTurns.has(t) || i >= lastIdx - 1 || (finishedStreaming && i === lastIdx);
+            return !state.seenTurns.has(t) || (finishedStreaming && i === lastIdx);
           });
       state.forceTagAll = false;
       if (changed.length) {
-        if (wasEmpty || state.coldLoading || changed.length > 8) {
+        if (wasEmpty || state.coldLoading || state.latexHeavy || changed.length > 8) {
           scheduleDeferredTagging(changed);
         } else {
           Selectors.tagDynamicAttributionNodes(changed);
@@ -509,9 +577,12 @@
     const now = Date.now();
     if (!state.firstScheduledAt) state.firstScheduledAt = now;
     clearTimeout(state.refreshTimer);
-    const heavyStreaming = state.latexHeavy && state.streaming;
-    const debounceMs = heavyStreaming ? HEAVY_DEBOUNCE_MS : DEBOUNCE_MS;
-    const maxWaitMs = heavyStreaming ? HEAVY_MAX_WAIT_MS : MAX_WAIT_MS;
+    const debounceMs = state.streaming
+      ? (state.latexHeavy ? HEAVY_DEBOUNCE_MS : STREAM_DEBOUNCE_MS)
+      : DEBOUNCE_MS;
+    const maxWaitMs = state.streaming
+      ? (state.latexHeavy ? HEAVY_MAX_WAIT_MS : STREAM_MAX_WAIT_MS)
+      : MAX_WAIT_MS;
     const wait = Math.max(0, Math.min(debounceMs, state.firstScheduledAt + maxWaitMs - now));
     state.refreshTimer = setTimeout(refresh, wait);
   }
@@ -541,10 +612,43 @@
       }
       if (hasElementMutation) break;
     }
-    if (hasNonOwned) scheduleRefresh(hasElementMutation);
+    if (hasNonOwned) {
+      if (hasElementMutation && state.turnCount === 0 && state.chatRoot && state.chatRoot.isConnected) {
+        const quickTurns = Selectors.getTurns(state.chatRoot);
+        if (quickTurns.length > 0) {
+          state.turnCount = quickTurns.length;
+          applyTextOpt();
+        }
+      }
+      scheduleRefresh(hasElementMutation);
+    }
   }
 
   // ---------- chat attach ----------
+  function onReattachHint(ev) {
+    if (state.chatRoot && state.chatRoot.isConnected) {
+      unbindReattachHints();
+      return;
+    }
+    if (ev && ev.type === 'keydown' && ev.key !== 'Enter') return;
+    unbindReattachHints();
+    attachToChat();
+  }
+
+  function bindReattachHints() {
+    if (state.reattachBound) return;
+    state.reattachBound = true;
+    document.addEventListener('keydown', onReattachHint, { passive: true });
+    document.addEventListener('click', onReattachHint, { passive: true });
+  }
+
+  function unbindReattachHints() {
+    if (!state.reattachBound) return;
+    state.reattachBound = false;
+    document.removeEventListener('keydown', onReattachHint);
+    document.removeEventListener('click', onReattachHint);
+  }
+
   function stopWaiting() {
     if (state.bodyObserver) { state.bodyObserver.disconnect(); state.bodyObserver = null; }
     clearTimeout(state.bodyTimeout);
@@ -557,6 +661,8 @@
     const found = Selectors.findChatScroller(document);
     if (!found) {
       state.chatRoot = null;
+      state.turnCount = 0;
+      applyTextOpt();
       attachScrollShield(null);
       attachScrollBtnObservers();
       scheduleScrollBtnUpdate();
@@ -567,9 +673,13 @@
         if (Selectors.findChatScroller(document)) attachToChat();
       });
       state.bodyObserver.observe(document.body || html, { childList: true, subtree: true });
-      state.bodyTimeout = setTimeout(stopWaiting, WAIT_CHAT_MS);
+      state.bodyTimeout = setTimeout(function () {
+        stopWaiting();
+        if (!state.chatRoot || !state.chatRoot.isConnected) bindReattachHints();
+      }, WAIT_CHAT_MS);
       return;
     }
+    unbindReattachHints();
     state.chatRoot = found;
     attachScrollShield(found);
     state.observer = new MutationObserver(onMutations);
@@ -584,7 +694,12 @@
     state.href = location.href;
     state.turnCount = 0;
     state.streaming = false;
+    state.streamTurnEl = null;
+    state.streamSigLen = 0;
+    state.streamLastChangeAt = 0;
     state.latexHeavy = false;
+    state.lastLatexCheckAt = 0;
+    state.lastTextOptKey = '';
     toggle('gopt-latex-heavy', false);
     state.lastBtnPos = '';
     state.scrollBtnPosDirty = true;
@@ -598,8 +713,8 @@
     state.streamWatchTimer = 0;
     cancelRefreshRaf();
     cancelDeferredTagging();
+    syncEarlyMirror(true);
     beginColdLoadWindow(COLD_LOAD_MS);
-    applyTextOpt();
     if (state.scrollBtn) state.scrollBtn.classList.remove('is-visible');
     Collapse.reset();
     Navigator.reset();
@@ -632,6 +747,7 @@
     if (ev && ev.persisted) return;
     window.removeEventListener('pagehide', cleanup);
     stopWaiting();
+    unbindReattachHints();
     cancelDeferredTagging();
     finishColdLoadWindow();
     window.removeEventListener('resize', onWindowResize);
@@ -735,7 +851,7 @@
     beginColdLoadWindow(COLD_LOAD_MS);
     applyRootClasses();
     state.settings = await Settings.loadSettings();
-    syncEarlyMirror();
+    syncEarlyMirror(true);
     applyRootClasses();
     Navigator.mount(document);
     if (Folders) {
@@ -772,7 +888,7 @@
         }, 280);
       }
       state.settings = next;
-      syncEarlyMirror();
+      syncEarlyMirror(false);
       applyRootClasses();
       if (Folders) Folders.setEnabled(next.showFolders !== false);
       if (TokenTracker) TokenTracker.setEnabled(next.showTokenUsage !== false);
@@ -783,6 +899,10 @@
           Collapse.startStickyTrack(280);
           startScrollBtnTrack(280);
           if (TokenTracker) TokenTracker.startSmoothTrack(280);
+        } else {
+          Navigator.startSmoothTrack(0);
+          Collapse.startStickyTrack(0);
+          if (TokenTracker) TokenTracker.startSmoothTrack(0);
         }
         scheduleScrollBtnUpdate();
       } else if (widthChanged) {
@@ -791,6 +911,10 @@
           Collapse.startStickyTrack(220);
           startScrollBtnTrack(220);
           if (TokenTracker) TokenTracker.startSmoothTrack(220);
+        } else {
+          Navigator.startSmoothTrack(0);
+          Collapse.startStickyTrack(0);
+          if (TokenTracker) TokenTracker.startSmoothTrack(0);
         }
         scheduleScrollBtnUpdate();
       }
